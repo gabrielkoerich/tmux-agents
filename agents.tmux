@@ -14,6 +14,11 @@ tmux bind -N "Go to anywhere: agents, sessions, windows, servers" "$(option @age
 tmux bind -N "Agents sidebar, open or close" "$(option @agents-sidebar-key a)" run-shell "'$dir/scripts/sidebar' toggle '#{window_id}'"
 tmux run-shell -b "'$dir/scripts/agents' watch"
 
+# pane-exited covers a program that ends, after-kill-pane the kill-pane command, which fires no pane-exited
+for hook in pane-exited after-kill-pane; do
+  tmux set-hook -g "${hook}[70]" "run-shell -b \"'$dir/scripts/sidebar' reap\""
+done
+
 # With tmux-resurrect, note each agent's session on save and start it again after a restore. resurrect runs a
 # hook as shell code, so ours goes on its own line after one already there. @agents-resume off leaves it alone
 if [[ $(option @agents-resume on) == on ]]; then

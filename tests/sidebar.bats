@@ -208,3 +208,37 @@ teardown() {
   TMUX_PANE=$pane run "$bin" build
   [[ $output == *"pane:$remote|"*"box"*"ssh"* ]]
 }
+
+@test "reap closes a sidebar left alone in its window, and the session with it" {
+  tmux set -p -t work @agent_sidebar 1
+  run "$bin" reap
+  [ "$status" -eq 0 ]
+  run tmux has-session -t work
+  [ "$status" -ne 0 ]
+  tmux has-session -t main
+}
+
+@test "reap leaves a sidebar that has a pane next to it" {
+  tmux set -p -t work @agent_sidebar 1
+  tmux split-window -d -t work
+  run "$bin" reap
+  [ "$status" -eq 0 ]
+  [ "$(tmux list-panes -t work | wc -l | tr -d ' ')" -eq 2 ]
+}
+
+@test "closing the last pane next to a sidebar closes the window through the hooks" {
+  for hook in pane-exited after-kill-pane; do
+    tmux set-hook -g "${hook}[70]" "run-shell -b '$bin reap'"
+  done
+  tmux set -p -t work @agent_sidebar 1
+  other=$(tmux split-window -d -P -F '#{pane_id}' -t work)
+  tmux kill-pane -t "$other"
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    if ! tmux has-session -t work 2>/dev/null; then
+      break
+    fi
+    sleep 0.2
+  done
+  run tmux has-session -t work
+  [ "$status" -ne 0 ]
+}

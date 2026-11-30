@@ -627,9 +627,18 @@ toggle() {
   fi
 }
 
+# A sidebar alone in its window would keep the window, and a session, open after its last pane closed
+reap() {
+  local id
+  for id in $(tmux list-panes -a -F '#{window_panes} #{@agent_sidebar} #{pane_id}' | awk '$1 == 1 && $2 == 1 { print $3 }'); do
+    tmux kill-pane -t "$id"
+  done
+}
+
 case ${1:-} in
   sidebar) sidebar ;;
   toggle) toggle "${2:-}" ;;
+  reap) reap ;;
   build)
     # Prints the rows without drawing, for tests
     export LC_ALL=${LC_ALL:-en_US.UTF-8}
@@ -638,5 +647,5 @@ case ${1:-} in
       printf '%s|%s\n' "${targets[i]}" "${rows[i]}"
     done
     ;;
-  *) echo "usage: sidebar sidebar|toggle <window>|build" >&2; exit 2 ;;
+  *) echo "usage: sidebar sidebar|toggle <window>|reap|build" >&2; exit 2 ;;
 esac

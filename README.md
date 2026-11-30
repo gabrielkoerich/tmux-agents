@@ -190,7 +190,7 @@ With `@agents-sidebar-panes on`, this computer lists each session, its windows u
         └ ⠿ Fix login    bean
 ```
 
-The sidebar opens without taking focus. Click a row to go there, or scroll with the wheel. With the sidebar focused:
+The sidebar opens without taking focus. When the last other pane of its window closes, the sidebar closes too, so the window does not stay open with only a sidebar in it. Click a row to go there, or scroll with the wheel. With the sidebar focused:
 
 | Key | Action |
 |---|---|
