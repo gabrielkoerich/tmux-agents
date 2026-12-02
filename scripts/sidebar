@@ -552,8 +552,9 @@ sidebar() {
 
     # tmux shares space out again when a window's layout changes, so the sidebar sets its own width back
     want=$(option @agents-sidebar-width 32)
-    if [[ $want =~ ^[0-9]+$ && $(tmux display -p -t "$TMUX_PANE" '#{pane_width}') != "$want" ]]; then
-      tmux resize-pane -t "$TMUX_PANE" -x "$want" 2>/dev/null
+    # resize-pane unzooms the window, so a zoomed one is left alone, and one command leaves no gap for a zoom
+    if [[ $want =~ ^[0-9]+$ ]]; then
+      tmux if -F -t "$TMUX_PANE" "#{&&:#{!=:#{pane_width},$want},#{==:#{window_zoomed_flag},0}}" "resize-pane -t '$TMUX_PANE' -x $want" 2>/dev/null
     fi
 
     build
