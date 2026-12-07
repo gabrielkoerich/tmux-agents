@@ -73,3 +73,21 @@ for path in glob.glob("./scripts/*"):
         with open(path, "w") as f:
             f.writelines(new_lines)
         print("Cleaned:", path)
+
+# Fix hermes jq
+path = "./scripts/agents"
+with open(path, "r") as f:
+    src = f.read()
+
+find = """$(jq -r '(.gateway_state // "" | tostring), (.active_agents // 0 | tostring), (.active_work // "" | tostring),
+printf '%s\\n' "$raw" | ([(.platforms // {}) | to_entries[] | select(.value.needs_attention == true) | .key] | join(","))' 2>/dev/null)"""
+
+rep = """$(printf '%s\\n' "$raw" | jq -r '(.gateway_state // "" | tostring), (.active_agents // 0 | tostring), (.active_work // "" | tostring),
+      ([(.platforms // {}) | to_entries[] | select(.value.needs_attention == true) | .key] | join(","))' 2>/dev/null)"""
+
+assert find in src, "Pattern not found"
+
+with open(path, "w") as f:
+    f.write(src.replace(find, rep, 1))
+
+print("Fixed: hermes_state")

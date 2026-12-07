@@ -15,3 +15,6 @@ check:
   grep -rn '<<<\|< <(' ./scripts/ --exclude='*.bak'
 
   echo 0
+
+test:
+  bats tests
