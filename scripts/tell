@@ -1,0 +1,151 @@
+#!/usr/bin/env bash
+# Messages between agents: tell types a message into another agent's pane, and pick is the popup where you
+# choose who gets your message and which agent it should talk to
+set -uo pipefail
+
+source "$(dirname "$0")/lib.sh"
+self="$(cd "$(dirname "$0")" && pwd)/tell"
+
+# What a pane's agent shows as: its command, or the server for a pane on one, then its task
+label() {
+  local cmd title shost
+  IFS=$sep read -r cmd title shost < <(tmux display -p -t "$1" "#{pane_current_command}$sep#{pane_title}$sep#{@ssh_host}")
+  printf '%s › %s' "${shost:-$cmd}" "$(clean_title "$title")"
+}
+
+# A pane id that names a pane with an agent in it. A shell would run the text as a command
+agent_pane() {
+  [[ $1 =~ ^%[0-9]+$ ]] && [[ -n $(tmux display -p -t "$1" '#{@agent_state}' 2>/dev/null) ]]
+}
+
+# Pasted in brackets, so text with several lines arrives as one message, then Enter once the agent has it
+type_into() {
+  local pane=$1 text=$2 buf="agents-tell-$$"
+  printf '%s' "$text" | tmux load-buffer -b "$buf" - || return 1
+  tmux paste-buffer -p -d -b "$buf" -t "$pane" || return 1
+  sleep 0.3
+  tmux send-keys -t "$pane" Enter
+}
+
+# How the agent in a pane hears back. One on a server cannot run this script, so its answer is read off its screen
+reply_hint() {
+  local to=$1 from=$2
+  if [[ -n $(tmux display -p -t "$to" '#{@ssh_host}') ]]; then
+    printf 'It reads your answer from this screen, so answer here'
+  else
+    printf "Answer it with: '%s' %s \"<text>\"" "$self" "$from"
+  fi
+}
+
+# An agent runs this. The first line says which agent wrote the message, the pane would read it as yours otherwise
+tell() {
+  local to=$1 text=$2 from=${TMUX_PANE:-} head
+  if ! agent_pane "$to"; then
+    echo "tell: $to is not a pane with an agent in it" >&2
+    return 2
+  fi
+
+  if [[ $to == "$from" ]]; then
+    echo "tell: $to is this pane" >&2
+    return 2
+  fi
+
+  if [[ -z $text ]]; then
+    echo "tell: no message" >&2
+    return 2
+  fi
+
+  if [[ -n $from ]]; then
+    head="[From the agent in tmux pane $from, $(label "$from"), not from the user. $(reply_hint "$to" "$from")]"
+  else
+    head="[From a script, not from the user]"
+  fi
+
+  type_into "$to" "$head"$'\n'"$text"
+}
+
+# The agents, one row each: state, command and task, then folder and session:window
+rows() {
+  local state id title place cmd shost path icon dim off=$'\e[0m'
+  load_palette
+  dim=$c_meta
+  tmux list-panes -a -F "#{@agent_state}$sep#{pane_id}$sep#{pane_title}$sep#{session_name}:#{window_index}$sep#{pane_current_command}$sep#{@ssh_host}$sep#{pane_current_path}" |
+    while IFS=$sep read -r state id title place cmd shost path; do
+      case $state in
+        (blocked) icon="${c_blocked}!" ;;
+        (asking) icon="${c_asking}?" ;;
+        (waiting) icon="${c_on}●" ;;
+        (working) icon="${c_working}⠿" ;;
+        (idle) icon="${c_idle}○" ;;
+        (*) continue ;;
+      esac
+
+      # local leaves out the agents on a server, which cannot run this script to talk to another agent
+      if [[ $id == "${1:-}" || ( ${2:-} == local && -n $shost ) ]]; then
+        continue
+      fi
+
+      printf '%s%s%s%s %-44s %s%s · %s%s\n' "$id" "$sep" "$icon" "$off" "${shost:-$cmd} › $(clean_title "$title")" "$dim" "${path##*/}" "$(plain "$place")" "$off"
+    done
+}
+
+choose() {
+  rows "${2:-}" "${3:-}" | fzf --ansi --delimiter "$sep" --with-nth 2 --reverse --no-sort \
+    --prompt '  ' --pointer '▌' --info inline-right --no-separator \
+    --color "$(option @agents-fzf-colors 'bg:-1,bg+:236,fg:250,fg+:255,hl:173,hl+:173,pointer:173,prompt:173,info:240,header:240,gutter:-1')" \
+    --header "$1" | cut -d "$sep" -f1
+}
+
+# What the first agent gets: your message, then where the other agent is and how to reach it
+brief() {
+  local from=$1 to=$2 msg=$3 path
+  path=$(tmux display -p -t "$to" '#{pane_current_path}')
+  if [[ -n $msg ]]; then
+    printf '%s\n\n' "$msg"
+  fi
+
+  printf 'Talk to the agent in tmux pane %s for this: %s, in %s.\n' "$to" "$(label "$to")" "$(plain "$path")"
+  printf "Send it a message with: '%s' %s \"<text>\"\n" "$self" "$to"
+  if [[ -n $(tmux display -p -t "$to" '#{@ssh_host}') ]]; then
+    printf "It runs on a server and cannot message you. Read its answer with: tmux capture-pane -p -J -t '%s' -S -200" "$to"
+  else
+    printf 'It can answer you the same way, your pane is %s.' "$from"
+  fi
+}
+
+# The popup: who gets your message, which agent it should talk to, then the message
+pick() {
+  local from to msg
+  from=$(choose 'who gets your message · enter' '' local) || return 0
+  if [[ -z $from ]]; then
+    return 0
+  fi
+
+  to=$(choose "which agent should $(label "$from") talk to · enter" "$from") || return 0
+  if [[ -z $to ]]; then
+    return 0
+  fi
+
+  printf '\n  to    %s\n  about %s\n\n  message, empty to only introduce them:\n  ' "$(label "$from")" "$(label "$to")"
+  IFS= read -r -e msg || return 0
+  type_into "$from" "$(brief "$from" "$to" "$msg")"
+}
+
+case ${1:-} in
+  pick) pick ;;
+  rows) rows "${2:-}" "${3:-}" ;;
+  brief) brief "${2:?}" "${3:?}" "${4:-}" ;;
+  %*)
+    to=$1
+    shift
+    if (( $# > 0 )); then
+      tell "$to" "$*"
+    else
+      tell "$to" "$(cat)"
+    fi
+    ;;
+  *)
+    echo "usage: tell <pane> <text>, the text on stdin when not given, or tell pick" >&2
+    exit 2
+    ;;
+esac

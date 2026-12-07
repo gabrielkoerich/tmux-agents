@@ -149,8 +149,8 @@ notify() {
 }
 
 scan() {
-  local watched panes id win cmd prev cur visible place pss pid host rsess remote since subs path found title state alert headless idle_after now ps_out=
-  panes=$(tmux list-panes -a -F "#{pane_id}$sep#{window_id}$sep#{pane_current_command}$sep#{@agent_state}$sep#{@agent_alert}$sep#{?window_active,#{session_id},}$sep#{session_name}:#{window_index}$sep#{pane_program_status_states}$sep#{pane_pid}$sep#{@ssh_host}$sep#{@remote_session}$sep#{@agent_since}$sep#{@agent_subagents}$sep#{pane_current_path}$sep#{pane_title}") || exit 0
+  local watched panes id win cmd prev cur visible place pss pid host rsess remote since subs path found title state alert headless idle_after now ps_out= wact seen full=
+  panes=$(tmux list-panes -a -F "#{pane_id}$sep#{window_id}$sep#{pane_current_command}$sep#{@agent_state}$sep#{@agent_alert}$sep#{?window_active,#{session_id},}$sep#{session_name}:#{window_index}$sep#{pane_program_status_states}$sep#{pane_pid}$sep#{@ssh_host}$sep#{@remote_session}$sep#{@agent_since}$sep#{@agent_subagents}$sep#{pane_current_path}$sep#{window_activity}$sep#{pane_title}") || exit 0
   if grep -Eq "$sep(ssh|mosh-client)$sep" <<<"$panes"; then
     ps_out=$(ps -A -o pid=,ppid=,args=)
   fi
@@ -160,7 +160,14 @@ scan() {
   headless=$(option @agents-headless-sessions '')
   idle_after=$(option @agents-idle-after 600)
   now=$(date +%s)
-  while IFS=$sep read -r id win cmd prev cur visible place pss pid host rsess since subs path title; do
+  # Reading a screen costs a capture and a classify for each pane, so a pane keeps its state while its
+  # window shows no new output. Every 30 seconds all of them are read again
+  if (( now - ${full_at:-0} >= 30 )); then
+    full=1
+    full_at=$now
+  fi
+
+  while IFS=$sep read -r id win cmd prev cur visible place pss pid host rsess since subs path wact title; do
     if [[ -n $visible && $watched == *" $visible "* ]]; then
       visible=1
     else
@@ -193,6 +200,9 @@ scan() {
     # OSC 7501 states need a tmux that keeps them, stock tmux leaves the field empty and the screen decides
     elif [[ -n $pss && ( $cmd =~ $agent_cmds || -n $remote ) ]]; then
       state=$(program_status "$pss")
+    elif [[ -z $full && " $quiet " == *" $win:$wact "* ]]; then
+      # waiting is idle with a clock, which the rule below applies again
+      state=${prev/#waiting/idle}
     elif [[ $cmd =~ $agent_cmds || -n $remote ]] || agent_title "$title"; then
       state=$(tmux capture-pane -p -t "$id" | classify)
       # The title keeps its glyph after Claude exits, so only trust it behind ssh where the command hides the agent
@@ -252,7 +262,9 @@ scan() {
     if [[ $visible == 1 && -n $cur ]]; then
       tmux set -wu -t "$win" @agent_alert 2>/dev/null
     fi
+    seen+=" $win:$wact"
   done <<<"$panes"
+  quiet=$seen
   if (( now - ${subs_at:-0} >= 10 )); then
     subs_at=$now
   fi

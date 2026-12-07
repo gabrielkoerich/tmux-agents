@@ -149,6 +149,20 @@ Agents come first, the blocked ones at the top, each with its task, project and 
 | Ctrl-S | Open a server in a new session |
 | Esc | Close |
 
+## Agents talk to each other
+
+`prefix + b` opens a popup with every agent. Pick the agent that gets your message, then the agent it should talk to, then type the message. The first agent receives your text and, under it, the other agent's pane, its task and folder, and the command to reach it:
+
+```sh
+scripts/tell %12 "which schema version does the import expect?"
+```
+
+`scripts/tell <pane> <text>` pastes the text into that agent's pane and presses Enter. The text can also come on stdin. It works for Claude Code, Codex and OpenCode alike, since it types what you would type. The first line it adds says which agent wrote the message and how to answer, so the agent that reads it does not take the message for yours. `tell` refuses a pane with no agent in it, where the text would run as a shell command.
+
+An agent on a server can be the one that is talked to: the message goes into the pane that holds the connection. It cannot run `tell` on your computer, so it is asked to answer on its own screen, and the first agent is told to read that answer with `tmux capture-pane`. For the same reason the popup offers only local agents as the one that gets your message.
+
+Typing into a pane gives one agent the means to make another one act. The header marks the text as an agent's, and each agent still applies its own permission rules, but nothing else stands between them.
+
 ## Sidebar
 
 ```
@@ -190,7 +204,7 @@ With `@agents-sidebar-panes on`, this computer lists each session, its windows u
         └ ⠿ Fix login    bean
 ```
 
-The sidebar opens without taking focus. When the last other pane of its window closes, the sidebar closes too, so the window does not stay open with only a sidebar in it. Click a row to go there, or scroll with the wheel. With the sidebar focused:
+The sidebar opens without taking focus. When the last other pane of its window closes, the sidebar closes too, so the window does not stay open with only a sidebar in it. Click a row to go there. The wheel scrolls the list without moving the selection, three rows a step. With the sidebar focused:
 
 | Key | Action |
 |---|---|
@@ -252,6 +266,7 @@ The picker takes its fzf colours from `@agents-fzf-colors`, so a theme can set t
 |---|---|---|
 | `@agents-pick-key` | `Space` | Picker key, after prefix |
 | `@agents-sidebar-key` | `a` | Sidebar key, after prefix |
+| `@agents-tell-key` | `b` | Key for the popup that tells one agent to talk to another, after prefix |
 | `@agents-sidebar-width` | `32` | Sidebar width in cells |
 | `@agents-sidebar-panes` | `off` | `on` lists each window and pane under this computer, in index order |
 | `@agents-tree-width` | `40` | Width of the tree `scripts/tree` docks |

@@ -3,6 +3,9 @@
 set -uo pipefail
 
 source "$(dirname "$0")/lib.sh"
+
+# What build reads of each pane, also the loop's test for a change
+panes_fmt="#{pane_id}$sep#{pane_pid}$sep#{pane_current_command}$sep#{session_name}$sep#{window_id}$sep#{pane_current_path}$sep#{&&:#{window_active},#{pane_active}}$sep#{pane_active}$sep#{@agent_state}$sep#{@agent_since}$sep#{window_name}$sep#{window_index}$sep#{@remote_session}$sep#{@ssh_host}$sep#{@ssh_user}$sep#{@agents_tree}$sep#{@agent_subagents}$sep#{session_id}$sep#{window_index}$sep#{pane_index}$sep#{pane_index}$sep#{pane_title}"
 c_fg=$'\e[39m'
 # Badge colours when the theme sets no @thm_badges
 badge_bgs=(61 72 71 173 132 167 67 137)
@@ -260,7 +263,7 @@ build() {
   now=$(date +%s)
   local_host=$(tmux display -p "#{host}")
   width=$(tmux display -p -t "$TMUX_PANE" '#{pane_width}')
-  panes=$(tmux list-panes -a -F "#{pane_id}$sep#{pane_pid}$sep#{pane_current_command}$sep#{session_name}$sep#{window_id}$sep#{pane_current_path}$sep#{&&:#{window_active},#{pane_active}}$sep#{pane_active}$sep#{@agent_state}$sep#{@agent_since}$sep#{window_name}$sep#{window_index}$sep#{@remote_session}$sep#{@ssh_host}$sep#{@ssh_user}$sep#{@agents_tree}$sep#{@agent_subagents}$sep#{session_id}$sep#{window_index}$sep#{pane_index}$sep#{pane_index}$sep#{pane_title}")
+  panes=$(tmux list-panes -a -F "$panes_fmt")
   if grep -Eq "$sep(ssh|mosh-client)$sep" <<<"$panes"; then
     ps_out=$(ps -A -o pid=,ppid=,args=)
   fi
@@ -415,9 +418,23 @@ build() {
 draw() {
   local i height line b frame
   height=$(tmux display -p -t "$TMUX_PANE" '#{pane_height}')
-  top=0
-  if (( sel >= height )); then
-    top=$(( sel - height + 1 ))
+  # The view goes to the selection only when it moves, so the wheel can scroll away from it
+  if (( sel != seen_sel )); then
+    if (( sel < top )); then
+      top=$sel
+    elif (( sel >= top + height )); then
+      top=$(( sel - height + 1 ))
+    fi
+
+    seen_sel=$sel
+  fi
+
+  if (( top > ${#rows[@]} - height )); then
+    top=$(( ${#rows[@]} - height ))
+  fi
+
+  if (( top < 0 )); then
+    top=0
   fi
 
   frame=$'\e[?2026h\e[H'
@@ -527,8 +544,52 @@ follow() {
   done
 }
 
+# One key or mouse report from the pane. It changes the selection or the scroll position, or goes to a row
+input() {
+  local key=$1 rest c b x y i
+  if [[ $key == $'\e' ]]; then
+    read -rsn2 -t 1 rest
+    key+=$rest
+  fi
+
+  # An SGR mouse report reads ESC [ < button ; column ; row, then M on press or m on release
+  if [[ $key == $'\e[<' ]]; then
+    rest=
+    while IFS= read -rsn1 -t 1 c; do
+      rest+=$c
+      if [[ $c == [Mm] ]]; then
+        break
+      fi
+    done
+
+    IFS=';' read -r b x y <<<"${rest%[Mm]}"
+    case $b:${rest: -1} in
+      (0:M)
+        i=$(( top + y - 1 ))
+        if [[ -n ${targets[i]:-} ]]; then
+          sel=$i
+          activate
+        fi
+        ;;
+      (64:M) top=$(( top - 3 )) ;;
+      (65:M) top=$(( top + 3 )) ;;
+    esac
+    return
+  fi
+
+  case $key in
+    (j | $'\e[B') step 1 ;;
+    (k | $'\e[A') step -1 ;;
+    ('') activate ;;
+    (n) activate 1 ;;
+    (x) end_session ;;
+    ($'\e' | $'\t') tmux last-pane ;;
+    (q) exit 0 ;;
+  esac
+}
+
 sidebar() {
-  local key rest i c b x y tty_saved want looked
+  local key rest i c b x y tty_saved want looked snap last_snap= built_at=0 sdir stamp
   export LC_ALL=${LC_ALL:-en_US.UTF-8}
   tmux set -p -t "$TMUX_PANE" @agent_sidebar 1
   # The alternate screen lets tmux pass the wheel through instead of entering copy mode
@@ -536,9 +597,13 @@ sidebar() {
   # Mouse reports arriving between reads would be echoed onto the screen
   tty_saved=$(stty -g)
   stty -echo
+  sdir=$(state_dir)
+  # One file for each pane id, written again at every build, so a restart leaves nothing new behind
+  stamp=${TMPDIR:-/tmp}/tmux-agents-sidebar.${TMUX_PANE#%}
   trap 'stty "$tty_saved"; printf "\e[?1006l\e[?1000l\e[?25h\e[?1049l\e[0m"' EXIT
   sel=-1
   top=0
+  seen_sel=-2
   last_frame=
   while true; do
     # A sidebar in a window nobody is looking at does nothing but check again, each costs about 1.5% cpu awake
@@ -546,9 +611,27 @@ sidebar() {
     IFS=$'\n' read -r -d '' -a looked < <(tmux display -p -t "$TMUX_PANE" '#{?window_active,#{session_id},-}' \; list-clients -F '#{?client_control_mode,,#{session_id}}')
     if [[ " ${looked[*]:1} " != *" ${looked[0]:--} "* ]]; then
       last_frame=
+      last_snap=
       IFS= read -rsn1 -t 2 key || true
       continue
     fi
+
+    # A build starts about 70 processes, so it runs only when what it reads has changed: one tmux call for
+    # the panes and options, the state folder's time for the polls, and every 30 seconds for the ages
+    snap=$(tmux display -p -t "$TMUX_PANE" '#{pane_width} #{pane_height} #{window_zoomed_flag}' \; list-panes -a -F "$panes_fmt" \; show -gqv @agents-tabs \; show -gqv @agents-headless-sessions \; show -gqv @agents-sidebar-panes \; show -gqv @agents-hosts \; show -gqv @agents-services \; show -gqv @agents-sidebar-width 2>/dev/null)
+    if [[ $snap == "$last_snap" && ! $sdir -nt $stamp ]] && (( SECONDS - built_at < 30 )); then
+      key=
+      if IFS= read -rsn1 -t 2 key; then
+        input "$key"
+        draw
+      fi
+
+      continue
+    fi
+
+    last_snap=$snap
+    built_at=$SECONDS
+    : > "$stamp"
 
     # tmux shares space out again when a window's layout changes, so the sidebar sets its own width back
     want=$(option @agents-sidebar-width 32)
@@ -571,49 +654,10 @@ sidebar() {
     draw
     key=
     # A timeout returns 1 in bash 3.2 and above 128 in bash 4, a real Enter returns 0 with an empty key
-    if ! IFS= read -rsn1 -t 2 key; then
-      continue
+    if IFS= read -rsn1 -t 2 key; then
+      input "$key"
+      draw
     fi
-
-    if [[ $key == $'\e' ]]; then
-      read -rsn2 -t 1 rest
-      key+=$rest
-    fi
-
-    # An SGR mouse report reads ESC [ < button ; column ; row, then M on press or m on release
-    if [[ $key == $'\e[<' ]]; then
-      rest=
-      while IFS= read -rsn1 -t 1 c; do
-        rest+=$c
-        if [[ $c == [Mm] ]]; then
-          break
-        fi
-      done
-
-      IFS=';' read -r b x y <<<"${rest%[Mm]}"
-      case $b:${rest: -1} in
-        (0:M)
-          i=$(( top + y - 1 ))
-          if [[ -n ${targets[i]:-} ]]; then
-            sel=$i
-            activate
-          fi
-          ;;
-        (64:M) step -1 ;;
-        (65:M) step 1 ;;
-      esac
-      continue
-    fi
-
-    case $key in
-      (j | $'\e[B') step 1 ;;
-      (k | $'\e[A') step -1 ;;
-      ('') activate ;;
-      (n) activate 1 ;;
-      (x) end_session ;;
-      ($'\e' | $'\t') tmux last-pane ;;
-      (q) exit 0 ;;
-    esac
   done
 }
 
