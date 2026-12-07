@@ -9,7 +9,9 @@ self="$(cd "$(dirname "$0")" && pwd)/tell"
 # What a pane's agent shows as: its command, or the server for a pane on one, then its task
 label() {
   local cmd title shost
-  IFS=$sep read -r cmd title shost < <(tmux display -p -t "$1" "#{pane_current_command}$sep#{pane_title}$sep#{@ssh_host}")
+  IFS=$sep read -r cmd title shost <<EOF
+$(tmux display -p -t "$1" "#{pane_current_command}$sep#{pane_title}$sep#{@ssh_host}")
+EOF
   printf '%s › %s' "${shost:-$cmd}" "$(clean_title "$title")"
 }
 

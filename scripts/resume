@@ -24,8 +24,9 @@ claude_session() {
       id=$(basename "$f" .jsonl)
       n=$(( n + 1 ))
     fi
-  done < <(find "$proj" -maxdepth 1 -name '*.jsonl' -mtime -7 2>/dev/null)
-
+  done <<EOF
+$(find "$proj" -maxdepth 1 -name '*.jsonl' -mtime -7 2>/dev/null)
+EOF
   if (( n == 1 )); then
     echo "$id"
   fi
@@ -36,13 +37,14 @@ codex_session() {
   local f line cwd id='' n=0
   while IFS= read -r f; do
     line=$(head -1 "$f" 2>/dev/null)
-    cwd=$(jq -r '.payload.cwd // empty' <<<"$line" 2>/dev/null)
+    cwd=$(printf '%s\n' "$line" | jq -r '.payload.cwd // empty' 2>/dev/null)
     if [[ $cwd == "$1" ]]; then
-      id=$(jq -r '.payload.id // empty' <<<"$line" 2>/dev/null)
+      id=$(printf '%s\n' "$line" | jq -r '.payload.id // empty' 2>/dev/null)
       n=$(( n + 1 ))
     fi
-  done < <(find "$HOME/.codex/sessions" -name 'rollout-*.jsonl' -mtime -14 2>/dev/null)
-
+  done <<EOF
+$(find "$HOME/.codex/sessions" -name 'rollout-*.jsonl' -mtime -14 2>/dev/null)
+EOF
   if (( n == 1 )); then
     echo "$id"
   fi
@@ -57,10 +59,12 @@ opencode_session() {
 
   q="select id, title from session where parent_id is null and time_archived is null and directory = '${1//\'/\'\'}'"
   rows=$(sqlite3 -readonly -separator "$sep" "$db" "$q" 2>/dev/null)
-  if [[ -n $2 ]] && [[ $(grep -c "$sep$2\$" <<<"$rows") == 1 ]]; then
-    grep "$sep$2\$" <<<"$rows" | cut -d "$sep" -f1
-  elif [[ -n $rows && $(wc -l <<<"$rows" | tr -d ' ') == 1 ]]; then
-    cut -d "$sep" -f1 <<<"$rows"
+  if [[ -n $2 ]] && [[ $(printf '%s\n' "$rows" | grep -c "$sep$2\$") == 1 ]]; then
+printf '%s\n' "$rows" | grep "$sep$2\$" | cut -d "$sep" -f1
+  elif [[ -n $rows && $(printf '%s\n' "$rows" | wc -l | tr -d ' ') == 1 ]]; then
+    cut -d "$sep" -f1 <<EOF
+$rows
+EOF
   fi
 }
 
@@ -104,8 +108,9 @@ save() {
         ;;
     esac
     out+="$sess$sep$widx$sep$pidx$sep$kind$sep$id"$'\n'
-  done < <(tmux list-panes -a -F "#{pane_id}$sep#{session_name}$sep#{window_index}$sep#{pane_index}$sep#{pane_current_command}$sep#{pane_current_path}$sep#{@remote_session}$sep#{@ssh_host}$sep#{@ssh_user}$sep#{pane_title}")
-
+  done <<EOF
+$(tmux list-panes -a -F "#{pane_id}$sep#{session_name}$sep#{window_index}$sep#{pane_index}$sep#{pane_current_command}$sep#{pane_current_path}$sep#{@remote_session}$sep#{@ssh_host}$sep#{@ssh_user}$sep#{pane_title}")
+EOF
   # A session two panes would both resume goes to the picker for both
   for dup in $(printf '%s' "$out" | awk -F "$sep" '$4 != "connect" && $5 != "" { n[$4 FS $5]++ } END { for (k in n) if (n[k] > 1) { split(k, p, FS); print p[2] } }'); do
     out=$(printf '%s' "$out" | awk -F "$sep" -v OFS="$sep" -v d="$dup" '$5 == d { $5 = "" } 1')$'\n'
@@ -163,7 +168,9 @@ restore() {
       continue
     fi
 
-    IFS=$sep read -r pane pid cur < <(tmux display -p -t "=$sess:$widx.$pidx" "#{pane_id}$sep#{pane_pid}$sep#{pane_current_command}" 2>/dev/null)
+    IFS=$sep read -r pane pid cur <<EOF
+$(tmux display -p -t "=$sess:$widx.$pidx" "#{pane_id}$sep#{pane_pid}$sep#{pane_current_command}" 2>/dev/null)
+EOF
     if [[ -z $pane || $old == *" $pane "* || ! $cur =~ $shells ]]; then
       continue
     fi
@@ -176,7 +183,9 @@ restore() {
     if [[ -n $line ]]; then
       tmux send-keys -t "$pane" -l "$line" \; send-keys -t "$pane" Enter
     fi
-  done <<<"$(state_read resume)"
+  done <<EOF
+$(state_read resume)
+EOF
   state_clear resume
 }
 

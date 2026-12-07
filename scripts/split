@@ -11,7 +11,9 @@ fi
 
 pane=${2:?usage: split h|v <pane>}
 if found=$(remote_of "$pane"); then
-  IFS=$sep read -r target folder <<<"$found"
+  IFS=$sep read -r target folder <<EOF
+$found
+EOF
   # Separate arguments, so tmux runs connect directly and no shell reads a value
   tmux split-window "$flag" -t "$pane" "$dir/connect" "$target" '' "$folder"
   exit 0

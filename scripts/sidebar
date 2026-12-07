@@ -60,7 +60,9 @@ machine_row() {
 
   if [[ -n $target ]]; then
     key=$(printf '%s' "${target#host:}" | tr -c 'A-Za-z0-9_' '_')
-    IFS='|' read -r cpu mem load <<<"$(state_read "stats_$key")"
+    IFS='|' read -r cpu mem load <<EOF
+$(state_read "stats_$key")
+EOF
     if [[ -n ${cpu:-} ]]; then
       stats="$cpu% $mem% $load "
     fi
@@ -94,7 +96,9 @@ detached_rows() {
 
     label=$(fit "${label:-$name}" $(( width - 7 - ${#meta} - 1 )))
     add_row "   ${c_meta}↺  ${c_name}$label$(spaces $(( width - 7 - ${#meta} - 1 - ${#label} ))) ${c_meta}$meta${c_fg} " "attach:$host:$name"
-  done <<<"$(state_read "remote_$key")"
+  done <<EOF
+$(state_read "remote_$key")
+EOF
 }
 
 new_row() {
@@ -103,7 +107,7 @@ new_row() {
 
 space_row() {
   local name=$1 meta=$2 target=$3 badge h nw
-  h=$(cksum <<<"$name" | cut -d' ' -f1)
+  h=$(printf '%s\n' "$name" | cksum | cut -d' ' -f1)
   if (( ${#badge_list[@]} > 0 )); then
     badge=$(colour 48 "${badge_list[h % ${#badge_list[@]}]}" 61)$c_badge_fg
   else
@@ -112,7 +116,7 @@ space_row() {
   meta=$(fit "$meta" $(( width / 2 - 2 )))
   nw=$(( width - 7 - ${#meta} - 1 ))
   name=$(fit "$name" "$nw")
-  add_row "  $badge"$'\e[1m'" $(tr '[:lower:]' '[:upper:]' <<<"${name:0:1}") "$'\e[22m'"$bg${c_name} $name$(spaces $(( nw - ${#name} ))) ${c_meta}$meta${c_fg} " "$target"
+  add_row "  $badge"$'\e[1m'" $(printf "%s" "${name:0:1}" | tr "[:lower:]" "[:upper:]") "$'\e[22m'"$bg${c_name} $name$(spaces $(( nw - ${#name} ))) ${c_meta}$meta${c_fg} " "$target"
 }
 
 # Sets icon and color for an agent state
@@ -168,8 +172,9 @@ local_tree() {
     L_sess[n]=$f1 L_win[n]=$f2 L_idx[n]=$f3 L_wname[n]=$f4 L_id[n]=$f5 L_path[n]=$f7 L_active[n]=$f8
     L_pact[n]=$f9 L_state[n]=$f10 L_view[n]=$f11 L_label[n]=$f12 L_meta[n]=$f13
     n=$(( n + 1 ))
-  done <<<"$3"
-
+  done <<EOF
+$3
+EOF
   i=0
   while (( i < n )); do
     s=${L_sess[i]}
@@ -264,7 +269,7 @@ build() {
   local_host=$(tmux display -p "#{host}")
   width=$(tmux display -p -t "$TMUX_PANE" '#{pane_width}')
   panes=$(tmux list-panes -a -F "$panes_fmt")
-  if grep -Eq "$sep(ssh|mosh-client)$sep" <<<"$panes"; then
+  if printf '%s\n' "$panes" | grep -Eq "$sep(ssh|mosh-client)$sep"; then
     ps_out=$(ps -A -o pid=,ppid=,args=)
   fi
 
@@ -348,14 +353,16 @@ build() {
       name=${host:-$name}
       agents+="$state$sep$since$sep$name$sep$(clean_title "$title")$sep$id$sep$subs"$'\n'
     fi
-  done <<<"$panes"
-
+  done <<EOF
+$panes
+EOF
   while IFS=$sep read -r _ s p; do
     if [[ -n $s ]]; then
       space_row "$s" "$p" "session:$s"
     fi
-  done < <(printf '%s' "$sess_rows" | sort -t "$sep" -k1,1n)
-
+  done <<EOF
+$(printf '%s' "$sess_rows" | sort -t "$sep" -k1,1n)
+EOF
   if [[ $show_panes == on ]]; then
     local_tree "$tabs" "$my_sess" "$(printf '%s' "$locals" | sort -t "$sep" -k1,1n -k2,2 -k3,3n -k4,4 -k5,5n -k6,6n | cut -d "$sep" -f7-)"
   fi
@@ -364,31 +371,38 @@ build() {
   all_remote=$remote
   # Pinned machines first in their order, then any other host with an open connection
   remote=$(printf '%s' "$remote" | awk -F "$sep" '$1 != "" && !seen[$1 FS $2]++')
-  hosts=$( { tr ' ' '\n' <<<"$(tmux show -gqv @agents-hosts)"; cut -d "$sep" -f1 <<<"$remote" | sort; } | awk 'NF && !seen[$0]++')
+  hosts=$( { printf '%s\n' "$(tmux show -gqv @agents-hosts)" | tr ' ' '\n';printf '%s\n' "$remote" | cut -d "$sep" -f1 | sort; } | awk 'NF && !seen[$0]++')
   while read -r n; do
     if [[ -z $n ]]; then
       continue
     fi
 
     add_row ""
-    open=" $(awk -F "$sep" -v h="$n" '$1 == h { printf "%s ", $6 }' <<<"$all_remote")"
-    if grep -q "^$n$sep" <<<"$remote"; then
+    open=" $(printf '%s\n' "$all_remote" | awk -F "$sep" -v h="$n" '$1 == h { printf "%s ", $6 }')"
+    if printf '%s\n' "$remote" | grep -q "^$n$sep"; then
       machine_row "$n" "host:$n" 1
       while IFS=$sep read -r host win id m sess rs; do
         space_row "$m" "$sess" "pane:$id@$host"
-      done < <(awk -F "$sep" -v h="$n" '$1 == h' <<<"$remote")
+      done <<EOF
+$(printf '%s\n' "$remote" | awk -F "$sep" -v h="$n" '$1 == h')
+EOF
     else
       machine_row "$n" "host:$n" 0
     fi
     detached_rows "$n" "$open"
     new_row "$n"
-  done <<<"$hosts"
-
+  done <<EOF
+$hosts
+EOF
   # A service polled over ssh, such as hermes, has no pane, so its row opens a window on its host
-  read -r -a services <<<"$(tmux show -gqv @agents-services)"
+  read -r -a services <<EOF
+$(tmux show -gqv @agents-services)
+EOF
   for s in ${services[@]+"${services[@]}"}; do
     p=$(printf '%s_%s' "${s%%:*}" "${s#*:}" | tr -c 'A-Za-z0-9_' '_')
-    IFS=$sep read -r state since detail <<<"$(state_read "svc_$p")"
+    IFS=$sep read -r state since detail <<EOF
+$(state_read "svc_$p")
+EOF
     if [[ -n $state ]]; then
       detail=$(plain "$detail")
       agents+="$state$sep$since$sep${s%%:*}$sep${s#*:}${detail:+ · $detail}${sep}host:${s%%:*}"$'\n'
@@ -404,14 +418,16 @@ build() {
     fi
 
     add_row ""
-    add_row " ${c_meta}$(tr '[:lower:]' '[:upper:]' <<<"${s:0:1}")${s:1}  $n${c_fg}"
+    add_row " ${c_meta}$(printf "%s" "${s:0:1}" | tr "[:lower:]" "[:upper:]")${s:1}  $n${c_fg}"
     while IFS=$sep read -r state since name title id subs; do
       t=pane:$id
       if [[ $id == host:* ]]; then
         t=$id
       fi
       agent_row "$state" "$since" "$name" "$title" "$t" "$subs"
-    done < <(printf '%s' "$agents" | grep "^$s$sep" | sort -t "$sep" -k2,2n)
+    done <<EOF
+$(printf '%s' "$agents" | grep "^$s$sep" | sort -t "$sep" -k2,2n)
+EOF
   done
 }
 
@@ -523,7 +539,9 @@ activate() {
 # While the sidebar is not focused, highlight where you are: the remote space of the focused pane, or its session
 follow() {
   local focused win sess active i
-  IFS=' ' read -r focused win sess <<<"$(tmux display -p -t "$TMUX_PANE" '#{pane_active} #{window_id} #{session_name}')"
+  IFS=' ' read -r focused win sess <<EOF
+$(tmux display -p -t "$TMUX_PANE" '#{pane_active} #{window_id} #{session_name}')
+EOF
   if [[ $focused == 1 ]]; then
     return
   fi
@@ -562,7 +580,9 @@ input() {
       fi
     done
 
-    IFS=';' read -r b x y <<<"${rest%[Mm]}"
+    IFS=';' read -r b x y <<EOF
+${rest%[Mm]}
+EOF
     case $b:${rest: -1} in
       (0:M)
         i=$(( top + y - 1 ))
@@ -608,7 +628,9 @@ sidebar() {
   while true; do
     # A sidebar in a window nobody is looking at does nothing but check again, each costs about 1.5% cpu awake
     # The window's session when it is active, then the session of each client that is not a control client
-    IFS=$'\n' read -r -d '' -a looked < <(tmux display -p -t "$TMUX_PANE" '#{?window_active,#{session_id},-}' \; list-clients -F '#{?client_control_mode,,#{session_id}}')
+    IFS=$'\n' read -r -d '' -a looked <<EOF
+$(tmux display -p -t "$TMUX_PANE" '#{?window_active,#{session_id},-}' \; list-clients -F '#{?client_control_mode,,#{session_id}}')
+EOF
     if [[ " ${looked[*]:1} " != *" ${looked[0]:--} "* ]]; then
       last_frame=
       last_snap=

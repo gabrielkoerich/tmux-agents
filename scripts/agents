@@ -13,7 +13,7 @@ working_re='… \([0-9]+[hms]|esc to interrupt|esc interrupt'
 classify() {
   local raw screen
   raw=$(cat)
-  screen=$(grep -v '^[[:space:]]*$' <<<"$raw" | tail -n 15)
+  screen=$(printf '%s\n' "$raw" | grep -v '^[[:space:]]*$' | tail -n 15)
   if [[ $screen =~ $blocked_re ]]; then
     echo blocked
   elif [[ $screen =~ $working_re ]]; then
@@ -44,7 +44,9 @@ asks() {
         text = line[i] " " text
       }
       exit !(text ~ /\?([[:space:]]|$)/)
-    }' <<<"$1"
+    }' <<EOF
+$1
+EOF
 }
 
 # Prints every Host alias in an ssh config, following Include and skipping patterns
@@ -55,7 +57,9 @@ ssh_hosts() {
   fi
 
   while read -r kw rest; do
-    read -r -a words <<<"$rest"
+    read -r -a words <<EOF
+$rest
+EOF
     case $kw in
       [Hh][Oo][Ss][Tt])
         for w in ${words[@]+"${words[@]}"}; do
@@ -151,7 +155,7 @@ notify() {
 scan() {
   local watched panes id win cmd prev cur visible place pss pid host rsess remote since subs path found title state alert headless idle_after now ps_out= wact seen full=
   panes=$(tmux list-panes -a -F "#{pane_id}$sep#{window_id}$sep#{pane_current_command}$sep#{@agent_state}$sep#{@agent_alert}$sep#{?window_active,#{session_id},}$sep#{session_name}:#{window_index}$sep#{pane_program_status_states}$sep#{pane_pid}$sep#{@ssh_host}$sep#{@remote_session}$sep#{@agent_since}$sep#{@agent_subagents}$sep#{pane_current_path}$sep#{window_activity}$sep#{pane_title}") || exit 0
-  if grep -Eq "$sep(ssh|mosh-client)$sep" <<<"$panes"; then
+  if printf '%s\n' "$panes" | grep -Eq "$sep(ssh|mosh-client)$sep"; then
     ps_out=$(ps -A -o pid=,ppid=,args=)
   fi
 
@@ -263,7 +267,9 @@ scan() {
       tmux set -wu -t "$win" @agent_alert 2>/dev/null
     fi
     seen+=" $win:$wact"
-  done <<<"$panes"
+  done <<EOF
+$panes
+EOF
   quiet=$seen
   if (( now - ${subs_at:-0} >= 10 )); then
     subs_at=$now
@@ -284,11 +290,13 @@ roll_up_sessions() {
         tmux set -u -t "=$sess:" @agent_session_alert
       fi
     fi
-  done < <(tmux list-windows -a -F "#{session_name}$sep#{@agent_alert}$sep#{@agent_session_alert}" | awk -F "$sep" '
+  done <<EOF
+$(tmux list-windows -a -F "#{session_name}$sep#{@agent_alert}$sep#{@agent_session_alert}" | awk -F "$sep" '
     function rank(a) { return a == "blocked" ? 3 : a == "asking" ? 2 : a == "done" ? 1 : 0 }
     { if (!($1 in best)) { best[$1] = ""; have[$1] = $3 }
       if (rank($2) > rank(best[$1])) { best[$1] = $2 } }
     END { for (s in best) { printf "%s%s%s%s%s\n", s, FS, best[s], FS, have[s] } }')
+EOF
 }
 
 # Reads a hermes gateway's state file and prints the state and a detail, on two lines. The file comes
@@ -305,8 +313,10 @@ hermes_state() {
     IFS= read -r active
     IFS= read -r work
     IFS= read -r attention
-  } < <(jq -r '(.gateway_state // "" | tostring), (.active_agents // 0 | tostring), (.active_work // "" | tostring),
-      ([(.platforms // {}) | to_entries[] | select(.value.needs_attention == true) | .key] | join(","))' <<<"$raw" 2>/dev/null)
+  } <<EOF
+$(jq -r '(.gateway_state // "" | tostring), (.active_agents // 0 | tostring), (.active_work // "" | tostring),
+printf '%s\n' "$raw" | ([(.platforms // {}) | to_entries[] | select(.value.needs_attention == true) | .key] | join(","))' 2>/dev/null)
+EOF
   gateway=$(plain "${gateway:-}")
   active=$(plain "${active:-0}")
   work=$(plain "${work:-}")
@@ -340,18 +350,26 @@ subagents_in() {
 # Polls every host:service in @agents-services and keeps each one's state in the state file svc_<host>_<service>
 poll_services() {
   local entry entries host name key state detail prev since now
-  read -r -a entries <<<"$(option @agents-services '')"
+  read -r -a entries <<EOF
+$(option @agents-services '')
+EOF
   # bash 3.2 calls an empty array unbound under set -u, so expand it only when it has items
   for entry in ${entries[@]+"${entries[@]}"}; do
     host=${entry%%:*}
     name=${entry#*:}
     case $name in
-      (hermes) { IFS= read -r state; IFS= read -r detail; } < <(hermes_state "$host") ;;
+      (hermes)
+        { IFS= read -r state; IFS= read -r detail; } <<EOF
+$(hermes_state "$host")
+EOF
+        ;;
       (*) continue ;;
     esac
 
     key=$(printf '%s_%s' "$host" "$name" | tr -c 'A-Za-z0-9_' '_')
-    IFS=$sep read -r prev since _ <<<"$(state_read "svc_$key")"
+    IFS=$sep read -r prev since _ <<EOF
+$(state_read "svc_$key")
+EOF
     now=$(date +%s)
     if [[ $state != "${prev:-}" ]]; then
       since=$now
@@ -370,7 +388,9 @@ poll_services() {
 poll_sessions() {
   local host hosts key raw line name att path title out stats probe
   probe="$(cd "$(dirname "$0")" && pwd)/host-probe.sh"
-  read -r -a hosts <<<"$(option @agents-hosts '')"
+  read -r -a hosts <<EOF
+$(option @agents-hosts '')
+EOF
   for host in ${hosts[@]+"${hosts[@]}"}; do
     key=$(printf '%s' "$host" | tr -c 'A-Za-z0-9_' '_')
     # One round trip a host: the probe goes on stdin to the server's sh and prints its sessions and its stats
@@ -382,21 +402,23 @@ poll_sessions() {
     fi
 
     # The stats come from the server too, so they are stored only when they are three numbers
-    stats=$(sed -n '/^--stats--$/{n;p;}' <<<"$raw")
+    stats=$(printf '%s\n' "$raw" | sed -n '/^--stats--$/{n;p;}')
     if [[ $stats =~ ^[0-9]{1,3}\|[0-9]{1,3}\|[0-9]+(\.[0-9]+)?$ ]]; then
       state_write "stats_$key" "$stats"
     else
       state_clear "stats_$key"
     fi
 
-    raw=$(sed '/^--stats--$/,$d' <<<"$raw")
+    raw=$(printf '%s\n' "$raw" | sed '/^--stats--$/,$d')
     out=''
     while IFS='|' read -r name att path title; do
       name=$(plain "$name" | tr -cd 'A-Za-z0-9_.-')
       if [[ -n $name ]]; then
         out+="$name$sep$(plain "$att")$sep$(plain "$path")$sep$(plain "$title")"$'\n'
       fi
-    done <<<"$raw"
+    done <<EOF
+$raw
+EOF
     state_write "remote_$key" "$out"
   done
 }
@@ -470,10 +492,14 @@ pick() {
         while IFS=$sep read -r id place name path; do
           printf 'pane:%s%s  %swindow%s   %s %s %s%s%s\n' "$id" "$sep" "$dim" "$off" "$(plain "$place")" "$(plain "$name")" "$dim" "$(plain "$path")" "$off"
         done
-      read -r -a entries <<<"$(option @agents-services '')"
+      read -r -a entries <<EOF
+$(option @agents-services '')
+EOF
       for entry in ${entries[@]+"${entries[@]}"}; do
         key=$(printf '%s_%s' "${entry%%:*}" "${entry#*:}" | tr -c 'A-Za-z0-9_' '_')
-        IFS=$sep read -r state _ detail <<<"$(state_read "svc_$key")"
+        IFS=$sep read -r state _ detail <<EOF
+$(state_read "svc_$key")
+EOF
         case $state in
           (blocked) icon="${c_blocked}!" ;;
           (working) icon="${c_working}⠿" ;;
@@ -491,8 +517,8 @@ pick() {
       --header 'enter go · ctrl-s server in a new session'
   ) || return 0
 
-  key=$(sed -n 1p <<<"$out")
-  target=$(sed -n 2p <<<"$out" | cut -d "$sep" -f1)
+  key=$(printf '%s\n' "$out" | sed -n 1p)
+  target=$(printf '%s\n' "$out" | sed -n 2p | cut -d "$sep" -f1)
   kind=${target%%:*}
   name=${target#*:}
   case $kind in

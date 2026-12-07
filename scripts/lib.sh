@@ -27,7 +27,7 @@ ssh_target() {
 # Prints the host an ssh pane points at, from its own process or the ssh it started
 ssh_host_of() {
   local args
-  args=$(awk -v p="$1" '($1 == p || $2 == p) && $3 ~ /^ssh$|\/ssh$/ { $1 = $2 = ""; print; exit }' <<<"$2")
+  args=$(printf '%s\n' "$2" | awk -v p="$1" '($1 == p || $2 == p) && $3 ~ /^ssh$|\/ssh$/ { $1 = $2 = ""; print; exit }')
   ssh_target "${args#"${args%%[![:space:]]*}"}"
 }
 
@@ -49,7 +49,9 @@ clean_title() {
 # True when a session matches one of the space separated globs in @agents-headless-sessions
 headless_session() {
   local p pats
-  read -r -a pats <<<"$2"
+  read -r -a pats <<EOF
+$2
+EOF
   for p in ${pats[@]+"${pats[@]}"}; do
     if [[ $1 == $p ]]; then
       return 0
@@ -79,7 +81,9 @@ colour() {
 # Reads the @thm_* palette a tmux theme sets, so the sidebar and picker follow it, with fixed colours when there is none
 load_palette() {
   local muted fg green alert yellow blue surface dim badges
-  IFS='|' read -r muted fg green alert yellow blue surface dim badges <<<"$(tmux display -p '#{@thm_muted}|#{@thm_fg}|#{@thm_green}|#{@thm_alert}|#{@thm_yellow}|#{@thm_blue}|#{@thm_surface}|#{@thm_bg_dim}|#{@thm_badges}')"
+  IFS='|' read -r muted fg green alert yellow blue surface dim badges <<EOF
+$(tmux display -p '#{@thm_muted}|#{@thm_fg}|#{@thm_green}|#{@thm_alert}|#{@thm_yellow}|#{@thm_blue}|#{@thm_surface}|#{@thm_bg_dim}|#{@thm_badges}')
+EOF
   c_head=$(colour 38 "$muted" 245)
   c_meta=$(colour 38 "$muted" 242)
   c_name=$(colour 38 "$fg" 252)
@@ -90,7 +94,9 @@ load_palette() {
   c_idle=$(colour 38 "$muted" 245)
   c_sel=$(colour 48 "$surface" 236)
   c_badge_fg=$(colour 38 "$dim" 255)
-  read -r -a badge_list <<<"$badges"
+  read -r -a badge_list <<EOF
+$badges
+EOF
 }
 
 # True when a title starts with an agent's state glyph and a space, like "✳ Fix login" or "◐ Fix login"
@@ -111,7 +117,9 @@ ssh_user_of() {
 # Prints user@host and the folder its title shows for a pane on a server, and fails for a local pane
 remote_of() {
   local cmd host user rsess pid title folder=''
-  IFS=$sep read -r cmd host user rsess pid title <<<"$(tmux display -p -t "$1" "#{pane_current_command}$sep#{@ssh_host}$sep#{@ssh_user}$sep#{@remote_session}$sep#{pane_pid}$sep#{pane_title}")"
+  IFS=$sep read -r cmd host user rsess pid title <<EOF
+$(tmux display -p -t "$1" "#{pane_current_command}$sep#{@ssh_host}$sep#{@ssh_user}$sep#{@remote_session}$sep#{pane_pid}$sep#{pane_title}")
+EOF
   if [[ ! $cmd =~ $ssh_cmds && -z $rsess ]]; then
     return 1
   fi
