@@ -153,7 +153,7 @@ notify() {
 }
 
 scan() {
-  local watched panes id win cmd prev cur visible place pss pid host rsess remote since subs path found title state alert headless idle_after now ps_out= wact seen full=
+  local watched panes id win cmd prev cur visible place pss pid host rsess remote since subs path found title state alert headless idle_after now ps_out= wact seen full= agent eff
   panes=$(tmux list-panes -a -F "#{pane_id}$sep#{window_id}$sep#{pane_current_command}$sep#{@agent_state}$sep#{@agent_alert}$sep#{?window_active,#{session_id},}$sep#{session_name}:#{window_index}$sep#{pane_program_status_states}$sep#{pane_pid}$sep#{@ssh_host}$sep#{@remote_session}$sep#{@agent_since}$sep#{@agent_subagents}$sep#{pane_current_path}$sep#{window_activity}$sep#{pane_title}") || exit 0
   if printf '%s\n' "$panes" | grep -Eq "$sep(ssh|mosh-client)$sep"; then
     ps_out=$(ps -A -o pid=,ppid=,args=)
@@ -197,20 +197,28 @@ scan() {
       tmux set -pu -t "$id" @ssh_host
     fi
 
+    # A pane may run the agent under a wrapper like passbox, and the agent is what the plugin tracks
+    agent=
+    if [[ ! $cmd =~ $agent_cmds && ! $cmd =~ $ssh_cmds && -z $rsess ]]; then
+      [[ -z $ps_out ]] && ps_out=$(ps -A -o pid=,ppid=,args=)
+      agent=$(agent_of "$pid" "$ps_out")
+    fi
+    eff=${agent:-$cmd}
+
     state=
     # A headless agent such as claude -p draws no screen, so its session existing is all there is to read
     if [[ -n $headless ]] && headless_session "${place%:*}" "$headless"; then
       state=working
     # OSC 7501 states need a tmux that keeps them, stock tmux leaves the field empty and the screen decides
-    elif [[ -n $pss && ( $cmd =~ $agent_cmds || -n $remote ) ]]; then
+    elif [[ -n $pss && ( $eff =~ $agent_cmds || -n $remote ) ]]; then
       state=$(program_status "$pss")
     elif [[ -z $full && " $quiet " == *" $win:$wact "* ]]; then
       # waiting is idle with a clock, which the rule below applies again
       state=${prev/#waiting/idle}
-    elif [[ $cmd =~ $agent_cmds || -n $remote ]] || agent_title "$title"; then
+    elif [[ $eff =~ $agent_cmds || -n $remote ]] || agent_title "$title"; then
       state=$(tmux capture-pane -p -t "$id" | classify)
       # The title keeps its glyph after Claude exits, so only trust it behind ssh where the command hides the agent
-      if [[ -z $state ]] && { [[ $cmd =~ $agent_cmds ]] || { [[ -n $remote ]] && { agent_title "$title" || [[ -n $prev ]]; }; }; }; then
+      if [[ -z $state ]] && { [[ $eff =~ $agent_cmds ]] || { [[ -n $remote ]] && { agent_title "$title" || [[ -n $prev ]]; }; }; }; then
         state=idle
       fi
     fi
@@ -221,7 +229,7 @@ scan() {
     fi
 
     # A local Claude's running subagents, counted every 10 seconds, since its files change less often than its screen
-    if [[ $cmd == claude && -n $state && $(( now - ${subs_at:-0} )) -ge 10 ]]; then
+    if [[ $eff == claude && -n $state && $(( now - ${subs_at:-0} )) -ge 10 ]]; then
       found=$(subagents_in "$path")
       if [[ $found != "${subs:-0}" ]]; then
         if (( found > 0 )); then
@@ -230,7 +238,7 @@ scan() {
           tmux set -pu -t "$id" @agent_subagents
         fi
       fi
-    elif [[ -n $subs && $cmd != claude ]]; then
+    elif [[ -n $subs && $eff != claude ]]; then
       tmux set -pu -t "$id" @agent_subagents
     fi
 
@@ -257,7 +265,7 @@ scan() {
 
       if [[ -n $alert && $visible != 1 ]]; then
         tmux set -w -t "$win" @agent_alert "$alert"
-        notify "$(who_where "$cmd" "$host" "$path" "$title")" "$(case $alert in (blocked) echo 'needs you' ;; (asking) echo 'asks you' ;; (*) echo 'finished' ;; esac) · $place" "$id" "$(task_of "$title")"
+        notify "$(who_where "$eff" "$host" "$path" "$title")" "$(case $alert in (blocked) echo 'needs you' ;; (asking) echo 'asks you' ;; (*) echo 'finished' ;; esac) · $place" "$id" "$(task_of "$title")"
       elif [[ $state == working && -n $cur ]]; then
         tmux set -wu -t "$win" @agent_alert
       fi
@@ -458,14 +466,20 @@ rank() {
 
 # One fuzzy list of agents, sessions, windows and ssh hosts, Enter jumps there
 pick() {
-  local client=$1 icon out key target kind name connect entries entry state detail
+  local client=$1 icon out key target kind name connect entries entry state detail ps_out= agent
   local dim off=$'\e[0m'
   load_palette
   dim=$c_meta
   out=$(
     {
-      tmux list-panes -a -F "#{@agent_state}$sep#{pane_id}$sep#{pane_title}$sep#{session_name}:#{window_index}$sep#{pane_current_command}$sep#{@ssh_host}$sep#{@agent_subagents}$sep#{pane_current_path}" |
-        while IFS=$sep read -r state id title place cmd shost subs path; do
+      tmux list-panes -a -F "#{@agent_state}$sep#{pane_id}$sep#{pane_pid}$sep#{pane_title}$sep#{session_name}:#{window_index}$sep#{pane_current_command}$sep#{@ssh_host}$sep#{@agent_subagents}$sep#{pane_current_path}" |
+        while IFS=$sep read -r state id pid title place cmd shost subs path; do
+          # A pane may run the agent under a wrapper like passbox, and the agent is what the plugin tracks
+          if [[ ! $cmd =~ $agent_cmds && ! $cmd =~ $ssh_cmds && -z $shost ]]; then
+            [[ -z $ps_out ]] && ps_out=$(ps -A -o pid=,ppid=,args=)
+            agent=$(agent_of "$pid" "$ps_out")
+            [[ -n $agent ]] && cmd=$agent
+          fi
           title=$(plain "$title")
           place=$(plain "$place")
           case $state in

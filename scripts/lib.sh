@@ -104,6 +104,41 @@ agent_title() {
   [[ $1 =~ ^[^[:alnum:][:space:]]+[[:space:]] ]]
 }
 
+# The agent behind a pane's foreground process, through a wrapper like passbox. The pane runs the wrapper and
+# the wrapper runs the agent, and the agent is what the plugin tracks
+agent_of() {
+  local pid=$1 ps_out=$2 out=
+  [[ -z $ps_out ]] && return 0
+  out=$(_agent_of_walk "$pid" "$ps_out" 0)
+  [[ -n $out ]] && printf '%s\n' "$out"
+  return 0
+}
+
+_agent_of_walk() {
+  local cur=$1 ps_out=$2 depth=$3 args base child out
+  [[ $depth -ge 8 ]] && return 1
+  args=$(printf '%s\n' "$ps_out" | awk -v p="$cur" '$1 == p { sub(/^[ ]*[0-9]+[ ]+[0-9]+[ ]+/, "", $0); print }')
+  [[ -z $args ]] && return 1
+  base=${args%% *}
+  base=${base##*/}
+  case $base in
+    (claude|codex|opencode)
+      printf '%s\n' "$base"
+      return 0
+      ;;
+  esac
+  while IFS=$'\n' read -r child; do
+    [[ -z $child ]] && continue
+    if out=$(_agent_of_walk "$child" "$ps_out" $(( depth + 1 ))); then
+      printf '%s\n' "$out"
+      return 0
+    fi
+  done <<EOF
+$(printf '%s\n' "$ps_out" | awk -v p="$cur" '$2 == p { print $1 }')
+EOF
+  return 1
+}
+
 # The user ssh logs in as, from the target or the ssh config, resolved locally without connecting
 ssh_user_of() {
   if [[ $1 == *@* ]]; then

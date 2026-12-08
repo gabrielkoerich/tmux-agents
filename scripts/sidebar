@@ -260,7 +260,7 @@ EOF
 }
 
 build() {
-  local panes ps_out id pid cmd sess win path active state since wname title host name m n
+  local panes ps_out id pid cmd sess win path active state since wname title host name m n agent eff
   local show_panes locals= view plabel pmeta sess_rows=
   local remote= agents= hosts s idx local_host headless p rsess shost suser tree services t open rs all_remote pact tabs my_sess subs
   rows=() targets=()
@@ -283,6 +283,13 @@ build() {
   while IFS=$sep read -r id pid cmd sess win path active pact state since wname idx rsess shost suser tree subs sact wact pout pidx title; do
     title=$(plain "$title")
     wname=$(plain "$wname")
+    # A pane may run the agent under a wrapper like passbox, and the agent is what the plugin tracks
+    agent=
+    if [[ ! $cmd =~ $agent_cmds && ! $cmd =~ $ssh_cmds && -z $rsess ]]; then
+      [[ -z $ps_out ]] && ps_out=$(ps -A -o pid=,ppid=,args=)
+      agent=$(agent_of "$pid" "$ps_out")
+    fi
+    eff=${agent:-$cmd}
     if [[ -n $headless ]] && headless_session "$sess" "$headless"; then
       if [[ -n $state ]]; then
         p=${path%/*}
@@ -297,7 +304,7 @@ build() {
         view=1
       fi
 
-      plabel=$cmd
+      plabel=$eff
       pmeta=${path##*/}
       if agent_title "$title"; then
         plabel=$(clean_title "$title")
