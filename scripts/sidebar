@@ -260,7 +260,7 @@ EOF
 }
 
 build() {
-  local panes ps_out id pid cmd sess win path active state since wname title host name m n agent eff
+  local panes ps_out= id pid cmd sess win path active state since wname title host name m n agent eff
   local show_panes locals= view plabel pmeta sess_rows=
   local remote= agents= hosts s idx local_host headless p rsess shost suser tree services t open rs all_remote pact tabs my_sess subs
   rows=() targets=()
