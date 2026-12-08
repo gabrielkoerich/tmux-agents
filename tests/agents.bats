@@ -46,6 +46,24 @@ setup() {
   [ "$(clean_title "$(printf '\033[31m✳ task\a')")" = "[31m✳ task" ]
 }
 
+@test "an agent behind a wrapper resolves through the ps tree" {
+  source "$BATS_TEST_DIRNAME/../scripts/lib.sh"
+  ps_out=$(printf '83395 82692 /bin/zsh\n97681 83395 passbox exec --env SPLASH_API_KEY=homelab/splash-api-key splash opencode\n98120 97681 /opt/homebrew/bin/opencode --standalone\n')
+  [ "$(agent_of 83395 "$ps_out")" = opencode ]
+}
+
+@test "an agent with a small pid is found, ps pads the column with spaces" {
+  source "$BATS_TEST_DIRNAME/../scripts/lib.sh"
+  ps_out=$(printf '83443 82692 /bin/zsh\n99576 83443 passbox exec --env SPLASH_API_KEY=homelab/splash-api-key splash opencode\n  196 99576 /opt/homebrew/bin/opencode --standalone\n')
+  [ "$(agent_of 83443 "$ps_out")" = opencode ]
+}
+
+@test "a pane with no agent behind it resolves to nothing" {
+  source "$BATS_TEST_DIRNAME/../scripts/lib.sh"
+  ps_out=$(printf '83652 82692 /bin/zsh\n95387 83652 passbox exec --env SPLASH_API_KEY=x splash serve\n95868 95387 /opt/homebrew/Cellar/splash/1.7.8/libexec/python/bin/python3 -u -P -m server.server --model m\n')
+  [ -z "$(agent_of 83652 "$ps_out")" ]
+}
+
 # A fake ssh that answers with the hermes state file in $HERMES_JSON, or fails when it is unset
 hermes() {
   mkdir -p "$BATS_TEST_TMPDIR/bin"
