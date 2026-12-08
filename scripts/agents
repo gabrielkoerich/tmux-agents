@@ -431,16 +431,12 @@ EOF
 }
 
 watch() {
-  local pid poller='' last=0
-  pid=$(tmux show -gqv @agent_watch_pid)
-  if [[ -n $pid ]] && kill -0 "$pid" 2>/dev/null; then
-    exit 0
-  fi
-
+  local poller='' last=0
+  # The newest watcher owns the option and an older one stops, or a plugin update would keep the old code running
   tmux set -g @agent_watch_pid $$
   # tmux reports a run -b job killed by a signal, so stop quietly
   trap 'exit 0' TERM
-  while true; do
+  while [[ $(tmux show -gqv @agent_watch_pid) == "$$" ]]; do
     scan
     # Services are polled over ssh in the background, so a slow server never holds up the panes
     if (( $(date +%s) - last >= $(option @agents-services-interval 30) )) && ! { [[ -n $poller ]] && kill -0 "$poller" 2>/dev/null; }; then

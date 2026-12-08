@@ -242,3 +242,17 @@ teardown() {
   run tmux has-session -t work
   [ "$status" -ne 0 ]
 }
+
+@test "a new watcher takes over and the one already running stops" {
+  tmux set -g @agents-interval 1
+  "$BATS_TEST_DIRNAME/../scripts/agents" watch &
+  old=$!
+  sleep 1
+  "$BATS_TEST_DIRNAME/../scripts/agents" watch &
+  new=$!
+  sleep 3
+  [ "$(tmux show -gqv @agent_watch_pid)" = "$new" ]
+  ! kill -0 "$old" 2>/dev/null
+  kill -0 "$new"
+  kill "$new"
+}
