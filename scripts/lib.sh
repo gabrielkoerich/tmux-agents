@@ -1,6 +1,7 @@
 # Shared by the watcher and the sidebar, sourced, not run
 sep=$'\x1f'
 ssh_cmds='^(ssh|mosh-client)$'
+agent_cmds='^(claude|codex|opencode)$'
 
 # Prints the host of an ssh command line, skipping options that take a value
 ssh_target() {

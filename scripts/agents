@@ -4,7 +4,6 @@ set -uo pipefail
 
 PATH="$PATH:/opt/homebrew/bin:/usr/local/bin"
 ssh_config=${TMUX_AGENTS_SSH_CONFIG:-$HOME/.ssh/config}
-agent_cmds='^(claude|codex|opencode)$'
 source "$(dirname "$0")/lib.sh"
 blocked_re='Do you want to|Would you like to run|Allow command\?|Permission required|Allow once|❯ 1\. Yes'
 working_re='… \([0-9]+[hms]|esc to interrupt|esc interrupt'
