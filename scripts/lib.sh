@@ -193,6 +193,116 @@ option() {
   echo "${v:-$2}"
 }
 
+# Prints where the claude command is. The watcher runs under tmux, whose PATH may lack the folder Claude installs to
+claude_bin() {
+  command -v claude && return
+  if [[ -x $HOME/.local/bin/claude ]]; then
+    echo "$HOME/.local/bin/claude"
+    return
+  fi
+  return 1
+}
+
+# Every local Claude session from claude agents --json, a line each: pid, id, kind, state, detail, session id,
+# folder and name. Fails when Claude is missing, too old for the list, or takes over 5 seconds, and the caller
+# then reads screens. Names and folders are stripped of control characters, separators included
+claude_sessions() {
+  local bin raw
+  if [[ $(option @agents-claude-list on) != on ]] || ! bin=$(claude_bin); then
+    return 1
+  fi
+
+  # macOS has no timeout command, and an alarm set by perl outlives its exec
+  if command -v perl >/dev/null; then
+    raw=$(perl -e 'alarm 5; exec @ARGV or exit 127' "$bin" agents --json --all 2>/dev/null </dev/null) || return 1
+  else
+    raw=$("$bin" agents --json --all 2>/dev/null </dev/null) || return 1
+  fi
+
+  printf '%s\n' "$raw" | jq -r '
+    def text: (. // "") | tostring | gsub("[[:cntrl:]]"; "");
+    if type != "array" then error("not a list") else .[] end
+    | [.pid, .id, .kind,
+       (if .status == "waiting" then (if .waitingFor == "input needed" then "asking" else "blocked" end)
+        elif .status == "busy" then "working"
+        elif .kind == "background" and .state then .state
+        else .status end),
+       .waitingFor, .sessionId, .cwd, .name]
+    | map(text) | join("\u001f")' 2>/dev/null
+}
+
+# Matches panes to the sessions claude_sessions printed: pane, state, background id, session id. The process a
+# pane runs is Claude itself or a shell or wrapper above it, so this walks up from each Claude to a pane. A pane
+# in claude attach has no pid in the list and is matched by the id in its arguments
+# claude_panes <sessions> <ps output> <lines of pane id and pid>
+claude_panes() {
+  {
+    printf '%s\n' "$3" | sed "s/^/W$sep/"
+    printf '%s\n' "$1" | sed "s/^/L$sep/"
+    printf '%s\n' "$2" | sed "s/^/P$sep/"
+  } | awk -F "$sep" -v OFS="$sep" '
+    function claim(pid, state, bg, session,    p, depth) {
+      p = pid
+      for (depth = 0; depth < 10 && p > 1; depth++) {
+        if (p in pane) {
+          # A Claude started by another one in the same pane is further down, and the nearest is the one you see
+          if (!(p in best) || depth < best[p]) {
+            best[p] = depth
+            row[p] = pane[p] OFS state OFS bg OFS session
+          }
+          return
+        }
+        p = parent[p]
+      }
+    }
+    $1 == "W" { split($2, w, " "); pane[w[2]] = w[1] }
+    $1 == "L" && $4 == "interactive" && $2 != "" { live[$2] = $5; session[$2] = $7 }
+    $1 == "L" && $4 == "background" && $3 != "" { back[$3] = $5; bsession[$3] = $7 }
+    $1 == "P" {
+      split($2, a, " ")
+      parent[a[1]] = a[2]
+      if (a[3] ~ /(^|\/)claude$/ && a[4] == "attach") {
+        attached[a[1]] = a[5]
+      }
+    }
+    END {
+      for (p in live) {
+        claim(p, live[p], "", session[p])
+      }
+      for (p in attached) {
+        if (attached[p] in back) {
+          claim(p, back[attached[p]], attached[p], bsession[attached[p]])
+        }
+      }
+      for (p in row) {
+        print row[p]
+      }
+    }'
+}
+
+# An id that can go on a command line
+claude_id() {
+  [[ $1 =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]]
+}
+
+# Goes to the pane attached to a background Claude session, or attaches it in a new window
+# open_claude <client> <id>
+open_claude() {
+  local pane bin
+  if ! claude_id "$2" || ! bin=$(claude_bin); then
+    return 1
+  fi
+
+  pane=$(tmux list-panes -a -F "#{pane_id} #{@agent_bg}" | awk -v id="$2" '$2 == id { print $1; exit }')
+  if [[ -n $pane ]]; then
+    tmux switch-client -c "$1" -t "$pane" \; select-window -t "$pane" \; select-pane -t "$pane"
+    return
+  fi
+
+  pane=$(tmux new-window -P -F '#{pane_id}' -t "$(tmux display -p -c "$1" '#{session_name}'):" "$bin" attach "$2") || return 1
+  tmux set -p -t "$pane" @agent_bg "$2" 2>/dev/null
+}
+
 # Poll results live in files, not tmux options, since tmux redraws every attached client after any
 # set-option, and a value that changes each minute would flash the whole screen each minute
 state_dir() {
