@@ -21,7 +21,8 @@ Then press `prefix + I`. It needs tmux 3.3 or later for the popup, [fzf](https:/
 An ssh pane only shows tmux the `ssh` process, so the agent's state has to come from what reaches the terminal.
 
 1. If tmux keeps [OSC 7501](https://www.superlogical.com/rex/docs/build/program-status) program status, as `#{pane_program_status_states}`, the watcher uses it. Claude Code, Codex and OpenCode 2 send it. Stock tmux does not keep it yet ([tmux#5713](https://github.com/tmux/tmux/issues/5713)).
-2. Otherwise it reads the bottom of the pane: a spinner line with elapsed time means working, a permission menu means blocked, and a finished turn whose last paragraph asks a question, the one above a marker like `✻ Cooked for 1m 37s`, means asking.
+2. For Claude Code on this computer it asks Claude, with `claude agents --json`, which gives the state of each session and what a waiting one waits for. A pane is matched by process id, also through a shell or a wrapper. The list is read each scan while a Claude window has new output and every 10 seconds otherwise. Claude lists a turn that ended on a question in its text as idle, so the screen still decides `asking` for those. Set `@agents-claude-list off` to skip this step.
+3. Otherwise, such as for Codex, over ssh, or with a Claude too old to list its sessions, it reads the bottom of the pane: a spinner line with elapsed time means working, a permission menu means blocked, and a finished turn whose last paragraph asks a question, the one above a marker like `✻ Cooked for 1m 37s`, means asking.
 
 Screen reading breaks when an agent changes its UI text. The tests in `tests/fixtures` hold the screens it matches.
 
@@ -84,9 +85,10 @@ With [tmux-resurrect](https://github.com/tmux-plugins/tmux-resurrect), the plugi
 
 | Agent | How it finds the session | Exact | Not sure |
 |---|---|---|---|
-| Claude Code | The pane's title, which Claude sets to the conversation title, matches the latest `ai-title` or `custom-title` of one transcript in `~/.claude/projects/<folder>/` | `claude --resume <id>` | `claude --resume`, the picker |
+| Claude Code | `claude agents --json` names the session of the pane's process. Otherwise, the pane's title, which Claude sets to the conversation title, matches the latest `ai-title` or `custom-title` of one transcript in `~/.claude/projects/<folder>/` | `claude --resume <id>` | `claude --resume`, the picker |
 | Codex | The folder had one Codex session in the last 14 days, from the `cwd` in `~/.codex/sessions` | `codex resume <id>` | `codex resume`, the picker |
 | OpenCode | The pane's title, or one session for the folder, in `opencode.db` | `opencode --session <id>` | `opencode` |
+| A background Claude session | The pane it is attached in | `claude attach <id>` | |
 | A space on a server | The pane `connect` opened | `connect <host> <session>` | |
 
 When two panes would get the same session, both get the picker, so a conversation never opens twice. The saved file holds pane, agent and id only. The command is built at restore time, and an id that does not look like one gives the picker, so nothing read from a transcript reaches a shell as typed.
@@ -102,6 +104,12 @@ The plugin adds its command to `@resurrect-hook-post-save-all`, `@resurrect-hook
 ## Subagents
 
 A local Claude that runs subagents shows how many on its row, `⠿ suq · fix login  ⑂3  4m`. Claude keeps each subagent's transcript in `~/.claude/projects/<folder>/<session>/subagents/agent-*.jsonl`, and the watcher counts the ones written in the last 2 minutes, every 10 seconds. It reads names and times, never what the files hold. Two Claude sessions in one folder share the count, and a subagent quiet for over 2 minutes in one long tool call drops out until it writes again.
+
+## Background sessions
+
+A Claude session sent to the background with `/bg` or started with `claude --bg` has no pane. It shows with the agents in the sidebar and the picker, by project and name, and sends the same notifications. Clicking it, or Enter, opens `claude attach <id>` in a new window, or goes to the pane that already has it attached. While a pane has it attached, that pane is its only row.
+
+One that finishes or fails stays for `@agents-idle-after` seconds and then leaves the list; `claude agents` still has it. Only sessions on this computer show, not cloud sessions or the background sessions of a server.
 
 ## Services on a server
 
@@ -275,6 +283,7 @@ The picker takes its fzf colours from `@agents-fzf-colors`, so a theme can set t
 | `@agents-notify` | `on` | Desktop notifications |
 | `@agents-notify-app` | `com.mitchellh.ghostty` | Bundle id of the terminal a notification click brings forward |
 | `@agents-interval` | `2` | Seconds between scans |
+| `@agents-claude-list` | `on` | Read local Claude sessions from `claude agents --json`, background ones too |
 | `@agents-resume` | `on` | Start agents again after a tmux-resurrect restore |
 | `@agents-idle-after` | `600` | Seconds a finished turn waits before it counts as idle |
 | `@agents-services` | | `host:service` entries the watcher polls over ssh, `hermes` for now |

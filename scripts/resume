@@ -9,11 +9,16 @@ source "$dir/lib.sh"
 shells='^(zsh|bash|fish|sh|dash|ksh)$'
 uuid_re='^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$'
 
+# Where Claude keeps the transcripts of a folder
+claude_project() {
+  printf '%s/.claude/projects/%s' "$HOME" "$(printf '%s' "$1" | tr -c 'A-Za-z0-9' '-')"
+}
+
 # The Claude session in this folder whose latest title is the pane's title, when exactly one matches. Claude
 # writes the title to the terminal and to the transcript as an ai-title or a custom-title line
 claude_session() {
   local proj f last id='' n=0
-  proj="$HOME/.claude/projects/$(printf '%s' "$1" | tr -c 'A-Za-z0-9' '-')"
+  proj=$(claude_project "$1")
   if [[ ! -d $proj || -z $2 ]]; then
     return 0
   fi
@@ -86,8 +91,13 @@ reported() {
 
 # One line a pane: session, window index, pane index, kind, and the session id or the ssh target and session
 save() {
-  local sess widx pidx cmd path rsess host user title kind id out='' dup pane osc
+  local sess widx pidx cmd path rsess host user title kind id out='' dup pane osc list map='' bgid sid
   osc=$(osc_records)
+  # Claude's own list says which session each pane has, and the titles are for a Claude that cannot list
+  if list=$(claude_sessions); then
+    map=$'\n'$(claude_panes "$list" "$(ps -A -o pid=,ppid=,args=)" "$(tmux list-panes -a -F '#{pane_id} #{pane_pid}')")$'\n'
+  fi
+
   while IFS=$sep read -r pane sess widx pidx cmd path rsess host user title; do
     if reported "$osc" "$pane"; then
       continue
@@ -96,7 +106,26 @@ save() {
     title=$(clean_title "$title")
 
     case $cmd in
-      (claude) kind=claude id=$(claude_session "$path" "$title") ;;
+      (claude)
+        kind=claude id= bgid= sid=
+        if [[ $map == *$'\n'"$pane$sep"* ]]; then
+          id=${map#*$'\n'"$pane$sep"}
+          id=${id%%$'\n'*}
+          IFS=$sep read -r _ bgid sid <<IDS
+$id
+IDS
+          id=
+        fi
+
+        if [[ -n $bgid ]]; then
+          kind=attach id=$bgid
+        # A session with no message yet has an id but no transcript, and claude --resume would refuse it
+        elif [[ -n $sid && -f $(claude_project "$path")/$sid.jsonl ]]; then
+          id=$sid
+        else
+          id=$(claude_session "$path" "$title")
+        fi
+        ;;
       (codex) kind=codex id=$(codex_session "$path") ;;
       (opencode) kind=opencode id=$(opencode_session "$path" "$title") ;;
       (*)
@@ -112,7 +141,7 @@ save() {
 $(tmux list-panes -a -F "#{pane_id}$sep#{session_name}$sep#{window_index}$sep#{pane_index}$sep#{pane_current_command}$sep#{pane_current_path}$sep#{@remote_session}$sep#{@ssh_host}$sep#{@ssh_user}$sep#{pane_title}")
 EOF
   # A session two panes would both resume goes to the picker for both
-  for dup in $(printf '%s' "$out" | awk -F "$sep" '$4 != "connect" && $5 != "" { n[$4 FS $5]++ } END { for (k in n) if (n[k] > 1) { split(k, p, FS); print p[2] } }'); do
+  for dup in $(printf '%s' "$out" | awk -F "$sep" '$4 != "connect" && $4 != "attach" && $5 != "" { n[$4 FS $5]++ } END { for (k in n) if (n[k] > 1) { split(k, p, FS); print p[2] } }'); do
     out=$(printf '%s' "$out" | awk -F "$sep" -v OFS="$sep" -v d="$dup" '$5 == d { $5 = "" } 1')$'\n'
   done
   state_write resume "$out"
@@ -127,6 +156,11 @@ command_for() {
         echo "claude --resume $id"
       else
         echo "claude --resume"
+      fi
+      ;;
+    (attach)
+      if claude_id "$id"; then
+        echo "claude attach $id"
       fi
       ;;
     (codex)

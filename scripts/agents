@@ -151,9 +151,130 @@ notify() {
   fi
 }
 
+# Reads Claude's own list of sessions into claude_map, a line for each pane with one: pane, state, background
+# id, session id. The list costs about 80 ms, so it is read at most every 10 seconds, or each scan while a window
+# with a Claude in it has new output. When Claude cannot list, panes fall back to their screens for a minute
+read_claude() {
+  local panes=$1 now=$2 due= id cmd wact list
+  if (( now < ${claude_retry:-0} )); then
+    return
+  fi
+
+  if (( now - ${claude_at:-0} >= 10 )); then
+    due=1
+  else
+    # The same fields scan reads, up to the window's activity
+    while IFS=$sep read -r id _ cmd _ _ _ _ _ _ _ _ _ _ _ wact _; do
+      if [[ $cmd == claude || ${claude_map:-} == *$'\n'"$id$sep"* ]] && (( now - ${wact:-0} <= 5 )); then
+        due=1
+        break
+      fi
+    done <<EOF
+$panes
+EOF
+  fi
+
+  if [[ -z $due ]]; then
+    return
+  fi
+
+  if ! list=$(claude_sessions); then
+    claude_map=
+    claude_retry=$(( now + 60 ))
+    state_clear claude_bg
+    return
+  fi
+
+  claude_at=$now
+  claude_map=$'\n'$(claude_panes "$list" "$(ps -A -o pid=,ppid=,args=)" "$(printf '%s\n' "$panes" | awk -F "$sep" '{ print $1, $9 }')")$'\n'
+  note_background "$list" "$now"
+}
+
+# Keeps the background Claude sessions, which have no pane, in the state file claude_bg, a line each: id, state,
+# since, folder, name, detail. One that ends stays for @agents-idle-after seconds, and only if it was seen
+# running, or every session that ever finished would come back
+note_background() {
+  local now=$2 known had= idle_after out='' pid id kind state detail cwd name prev since line old alert was
+  known=$'\n'$(state_read claude_bg)$'\n'
+  if [[ -f $(state_dir)/claude_bg ]]; then
+    had=1
+  fi
+
+  idle_after=$(option @agents-idle-after 600)
+  while IFS=$sep read -r pid id kind state detail _ cwd name; do
+    if [[ $kind != background ]] || ! claude_id "$id"; then
+      continue
+    fi
+
+    prev= since=$now old= was=
+    if [[ $known == *$'\n'"$id$sep"* ]]; then
+      line=${known#*$'\n'"$id$sep"}
+      line=${line%%$'\n'*}
+      IFS=$sep read -r prev since _ _ was <<EOF
+$line
+EOF
+      if (( now - since >= idle_after )); then
+        old=1
+      fi
+    fi
+
+    case $state in
+      (working | asking | blocked) ;;
+      (failed)
+        if [[ -z $prev || -n $old && $was == failed ]]; then
+          continue
+        fi
+
+        # A session that was blocked and then failed is news too
+        if [[ $was != failed ]]; then
+          prev=new
+        fi
+        state=blocked
+        detail=failed
+        ;;
+      (done | idle)
+        # With no process it is over, otherwise it waits for your next prompt
+        if [[ -z $pid && ( -z $prev || $prev == idle || -n $old && $prev == waiting ) ]]; then
+          continue
+        fi
+        if [[ -z $prev || $prev == idle || -n $old && $prev == waiting ]]; then
+          state=idle
+        else
+          state=waiting
+        fi
+        ;;
+      (*) continue ;;
+    esac
+
+    if [[ $state != "$prev" ]]; then
+      since=$now
+      alert=
+      case $state in
+        (blocked) alert="needs you${detail:+, $detail}" ;;
+        (asking) alert='asks you' ;;
+        (waiting) alert=finished ;;
+      esac
+      # A pane attached to it sends its own notification
+      if [[ -n $had && -n $alert && $claude_map != *"$sep$id$sep"* ]]; then
+        notify "claude · $(claude_folder "$cwd")" "$alert · background" '' "$name"
+      fi
+    fi
+    out+="$id$sep$state$sep$since$sep$(claude_folder "$cwd")$sep$name$sep$detail"$'\n'
+  done <<EOF
+$1
+EOF
+  state_write claude_bg "${out%$'\n'}"
+}
+
+# The project of a session, also for one in a worktree Claude made under it
+claude_folder() {
+  local dir=${1%%/.claude/worktrees/*}
+  printf '%s' "${dir##*/}"
+}
+
 scan() {
-  local watched panes id win cmd prev cur visible place pss pid host rsess remote since subs path found title state alert headless idle_after now ps_out= wact seen full= agent eff
-  panes=$(tmux list-panes -a -F "#{pane_id}$sep#{window_id}$sep#{pane_current_command}$sep#{@agent_state}$sep#{@agent_alert}$sep#{?window_active,#{session_id},}$sep#{session_name}:#{window_index}$sep#{pane_program_status_states}$sep#{pane_pid}$sep#{@ssh_host}$sep#{@remote_session}$sep#{@agent_since}$sep#{@agent_subagents}$sep#{pane_current_path}$sep#{window_activity}$sep#{pane_title}") || exit 0
+  local cst bgid bg watched panes id win cmd prev cur visible place pss pid host rsess remote since subs path found title state alert headless idle_after now ps_out= wact seen full= agent eff
+  panes=$(tmux list-panes -a -F "#{pane_id}$sep#{window_id}$sep#{pane_current_command}$sep#{@agent_state}$sep#{@agent_alert}$sep#{?window_active,#{session_id},}$sep#{session_name}:#{window_index}$sep#{pane_program_status_states}$sep#{pane_pid}$sep#{@ssh_host}$sep#{@remote_session}$sep#{@agent_since}$sep#{@agent_subagents}$sep#{pane_current_path}$sep#{window_activity}$sep#{@agent_bg}$sep#{pane_title}") || exit 0
   if printf '%s\n' "$panes" | grep -Eq "$sep(ssh|mosh-client)$sep"; then
     ps_out=$(ps -A -o pid=,ppid=,args=)
   fi
@@ -170,7 +291,8 @@ scan() {
     full_at=$now
   fi
 
-  while IFS=$sep read -r id win cmd prev cur visible place pss pid host rsess since subs path wact title; do
+  read_claude "$panes" "$now"
+  while IFS=$sep read -r id win cmd prev cur visible place pss pid host rsess since subs path wact bg title; do
     if [[ -n $visible && $watched == *" $visible "* ]]; then
       visible=1
     else
@@ -204,6 +326,24 @@ scan() {
     fi
     eff=${agent:-$cmd}
 
+    # What Claude itself says about the session in this pane
+    cst= bgid=
+    if [[ ${claude_map:-} == *$'\n'"$id$sep"* ]]; then
+      found=${claude_map#*$'\n'"$id$sep"}
+      found=${found%%$'\n'*}
+      IFS=$sep read -r cst bgid _ <<EOF
+$found
+EOF
+    fi
+
+    if [[ $bgid != "$bg" ]]; then
+      if [[ -n $bgid ]]; then
+        tmux set -p -t "$id" @agent_bg "$bgid"
+      else
+        tmux set -pu -t "$id" @agent_bg
+      fi
+    fi
+
     state=
     # A headless agent such as claude -p draws no screen, so its session existing is all there is to read
     if [[ -n $headless ]] && headless_session "${place%:*}" "$headless"; then
@@ -211,6 +351,19 @@ scan() {
     # OSC 7501 states need a tmux that keeps them, stock tmux leaves the field empty and the screen decides
     elif [[ -n $pss && ( $eff =~ $agent_cmds || -n $remote ) ]]; then
       state=$(program_status "$pss")
+    elif [[ $cst == working || $cst == blocked || $cst == asking ]]; then
+      state=$cst
+    elif [[ $cst == failed ]]; then
+      state=blocked
+    # Claude lists a turn that ended on a question in its text as idle, so the screen still tells those apart
+    elif [[ -n $cst ]]; then
+      if [[ -z $full && " $quiet " == *" $win:$wact "* && ( $prev == asking || $prev == waiting || $prev == idle ) ]]; then
+        state=${prev/#waiting/idle}
+      elif [[ $(tmux capture-pane -p -t "$id" | classify) == asking ]]; then
+        state=asking
+      else
+        state=idle
+      fi
     elif [[ -z $full && " $quiet " == *" $win:$wact "* ]]; then
       # waiting is idle with a clock, which the rule below applies again
       state=${prev/#waiting/idle}
@@ -461,37 +614,57 @@ rank() {
 
 # One fuzzy list of agents, sessions, windows and ssh hosts, Enter jumps there
 pick() {
-  local client=$1 icon out key target kind name connect entries entry state detail ps_out= agent
+  local client=$1 icon out key target kind name connect entries entry state detail ps_out= agent attached
   local dim off=$'\e[0m'
   load_palette
   dim=$c_meta
   out=$(
     {
-      tmux list-panes -a -F "#{@agent_state}$sep#{pane_id}$sep#{pane_pid}$sep#{pane_title}$sep#{session_name}:#{window_index}$sep#{pane_current_command}$sep#{@ssh_host}$sep#{@agent_subagents}$sep#{pane_current_path}" |
-        while IFS=$sep read -r state id pid title place cmd shost subs path; do
-          # A pane may run the agent under a wrapper like passbox, and the agent is what the plugin tracks
-          if [[ ! $cmd =~ $agent_cmds && ! $cmd =~ $ssh_cmds && -z $shost ]]; then
-            [[ -z $ps_out ]] && ps_out=$(ps -A -o pid=,ppid=,args=)
-            agent=$(agent_of "$pid" "$ps_out")
-            [[ -n $agent ]] && cmd=$agent
+      {
+        tmux list-panes -a -F "#{@agent_state}$sep#{pane_id}$sep#{pane_pid}$sep#{pane_title}$sep#{session_name}:#{window_index}$sep#{pane_current_command}$sep#{@ssh_host}$sep#{@agent_subagents}$sep#{pane_current_path}" |
+          while IFS=$sep read -r state id pid title place cmd shost subs path; do
+            # A pane may run the agent under a wrapper like passbox, and the agent is what the plugin tracks
+            if [[ ! $cmd =~ $agent_cmds && ! $cmd =~ $ssh_cmds && -z $shost ]]; then
+              [[ -z $ps_out ]] && ps_out=$(ps -A -o pid=,ppid=,args=)
+              agent=$(agent_of "$pid" "$ps_out")
+              [[ -n $agent ]] && cmd=$agent
+            fi
+            title=$(plain "$title")
+            place=$(plain "$place")
+            case $state in
+              (blocked) icon="${c_blocked}!" ;;
+              (asking) icon="${c_asking}?" ;;
+              (waiting) icon="${c_on}●" ;;
+              (working) icon="${c_working}⠿" ;;
+              (idle) icon="${c_idle}○" ;;
+              (*) continue ;;
+            esac
+
+            if [[ -n $shost ]]; then
+              cmd=$shost
+              path=ssh
+            fi
+            printf '%s%s%s%s %sagent%s    %-44s %s%s · %s%s\n' "$(rank "$state")" "$sep" "pane:$id$sep" "$icon" "$dim" "$off" "$cmd › $(clean_title "$title")${subs:+ ⑂$subs}" "$dim" "${path##*/}" "$place" "$off"
+          done
+        # Background Claude sessions have no pane, and one attached in a pane has a row already
+        attached=" $(tmux list-panes -a -F '#{@agent_bg}' | tr '\n' ' ') "
+        while IFS=$sep read -r id state _ path title detail; do
+          if [[ -z $id || $attached == *" $id "* ]]; then
+            continue
           fi
-          title=$(plain "$title")
-          place=$(plain "$place")
+
           case $state in
             (blocked) icon="${c_blocked}!" ;;
             (asking) icon="${c_asking}?" ;;
             (waiting) icon="${c_on}●" ;;
             (working) icon="${c_working}⠿" ;;
-            (idle) icon="${c_idle}○" ;;
-            (*) continue ;;
+            (*) icon="${c_idle}○" ;;
           esac
-
-          if [[ -n $shost ]]; then
-            cmd=$shost
-            path=ssh
-          fi
-          printf '%s%s%s%s %sagent%s    %-44s %s%s · %s%s\n' "$(rank "$state")" "$sep" "pane:$id$sep" "$icon" "$dim" "$off" "$cmd › $(clean_title "$title")${subs:+ ⑂$subs}" "$dim" "${path##*/}" "$place" "$off"
-        done | sort -s -t "$sep" -k1,1n | cut -d "$sep" -f2-
+          printf '%s%s%s%s %sagent%s    %-44s %s%s · background%s\n' "$(rank "$state")" "$sep" "claude:$id$sep" "$icon" "$dim" "$off" "claude › $title${detail:+ · $detail}" "$dim" "$path" "$off"
+        done <<EOF
+$(state_read claude_bg)
+EOF
+      } | sort -s -t "$sep" -k1,1n | cut -d "$sep" -f2-
       tmux list-sessions -F "#{session_name}$sep#{session_windows}" | while IFS=$sep read -r name count; do
         name=$(plain "$name")
         printf 'session:%s%s  %ssession%s  %s %s%s windows%s\n' "$name" "$sep" "$dim" "$off" "$name" "$dim" "$count" "$off"
@@ -533,6 +706,7 @@ EOF
   case $kind in
     pane) tmux switch-client -c "$client" -t "$name" \; select-window -t "$name" \; select-pane -t "$name" ;;
     session) tmux switch-client -c "$client" -t "$name" ;;
+    claude) open_claude "$client" "$name" ;;
     ssh)
       connect="$(cd "$(dirname "$0")" && pwd)/connect"
       if [[ $key == ctrl-s ]]; then
