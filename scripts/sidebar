@@ -5,7 +5,7 @@ set -uo pipefail
 source "$(dirname "$0")/lib.sh"
 
 # What build reads of each pane, also the loop's test for a change
-panes_fmt="#{pane_id}$sep#{pane_pid}$sep#{pane_current_command}$sep#{session_name}$sep#{window_id}$sep#{pane_current_path}$sep#{&&:#{window_active},#{pane_active}}$sep#{pane_active}$sep#{@agent_state}$sep#{@agent_since}$sep#{window_name}$sep#{window_index}$sep#{@remote_session}$sep#{@ssh_host}$sep#{@ssh_user}$sep#{@agents_tree}$sep#{@agent_subagents}$sep#{session_id}$sep#{window_index}$sep#{pane_index}$sep#{pane_index}$sep#{pane_title}"
+panes_fmt="#{pane_id}$sep#{pane_pid}$sep#{pane_current_command}$sep#{session_name}$sep#{window_id}$sep#{pane_current_path}$sep#{&&:#{window_active},#{pane_active}}$sep#{pane_active}$sep#{@agent_state}$sep#{@agent_since}$sep#{window_name}$sep#{window_index}$sep#{@remote_session}$sep#{@ssh_host}$sep#{@ssh_user}$sep#{@agents_tree}$sep#{@agent_subagents}$sep#{@agent_bg}$sep#{session_id}$sep#{window_index}$sep#{pane_index}$sep#{pane_index}$sep#{pane_title}"
 c_fg=$'\e[39m'
 # Badge colours when the theme sets no @thm_badges
 badge_bgs=(61 72 71 173 132 167 67 137)
@@ -261,6 +261,7 @@ EOF
 
 build() {
   local panes ps_out= id pid cmd sess win path active state since wname title host name m n agent eff
+  local attached=' ' bgid
   local show_panes locals= view plabel pmeta sess_rows=
   local remote= agents= hosts s idx local_host headless p rsess shost suser tree services t open rs all_remote pact tabs my_sess subs
   rows=() targets=()
@@ -280,7 +281,7 @@ build() {
   my_sess=$(tmux display -p -t "$TMUX_PANE" '#{session_name}')
   headless=$(v=$(tmux show -gqv @agents-headless-sessions); echo "$v")
   show_panes=$(option @agents-sidebar-panes off)
-  while IFS=$sep read -r id pid cmd sess win path active pact state since wname idx rsess shost suser tree subs sact wact pout pidx title; do
+  while IFS=$sep read -r id pid cmd sess win path active pact state since wname idx rsess shost suser tree subs bgid sact wact pout pidx title; do
     title=$(plain "$title")
     wname=$(plain "$wname")
     # A pane may run the agent under a wrapper like passbox, and the agent is what the plugin tracks
@@ -290,6 +291,10 @@ build() {
       agent=$(agent_of "$pid" "$ps_out")
     fi
     eff=${agent:-$cmd}
+    if [[ -n $bgid ]]; then
+      attached+="$bgid "
+    fi
+
     if [[ -n $headless ]] && headless_session "$sess" "$headless"; then
       if [[ -n $state ]]; then
         p=${path%/*}
@@ -416,6 +421,15 @@ EOF
     fi
   done
 
+  # A background Claude session has no pane either, and its row attaches it. One already attached is its pane's row
+  while IFS=$sep read -r id state since name title detail; do
+    if [[ -n $id && $attached != *" $id "* ]]; then
+      agents+="$state$sep$since$sep$name$sep$title${detail:+ · $detail}${sep}claude:$id"$'\n'
+    fi
+  done <<EOF
+$(state_read claude_bg)
+EOF
+
   add_row ""
   add_row " ${c_head}Agents${c_fg}"
   for s in blocked working asking waiting idle; do
@@ -428,7 +442,7 @@ EOF
     add_row " ${c_meta}$(printf "%s" "${s:0:1}" | tr "[:lower:]" "[:upper:]")${s:1}  $n${c_fg}"
     while IFS=$sep read -r state since name title id subs; do
       t=pane:$id
-      if [[ $id == host:* ]]; then
+      if [[ $id == host:* || $id == claude:* ]]; then
         t=$id
       fi
       agent_row "$state" "$since" "$name" "$title" "$t" "$subs"
@@ -533,6 +547,7 @@ activate() {
     (window:) tmux switch-client -c "$client" -t "$name" \; select-window -t "$name" ;;
     (pane:) tmux switch-client -c "$client" -t "$name" \; select-window -t "$name" \; select-pane -t "$name" ;;
     (host:*) new_space "$client" "$name" ;;
+    (claude:*) open_claude "$client" "$name" ;;
     (attach:*) new_space "$client" "${name%%:*}" "${name#*:}" ;;
     (session:1) tmux new-window -t "=$name:" ;;
     (pane:1)
