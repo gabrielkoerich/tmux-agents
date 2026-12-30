@@ -205,3 +205,15 @@ lib() {
   sleep 3
   [ "$("$tmux_bin" -S "$sock" show -pqv -t "$pane" @agent_bg)" = 58f393f2 ]
 }
+
+@test "a separator in a folder name never reaches arithmetic as code" {
+  src=$(type -a -p bash | grep -v '^/bin/' | head -1)
+  mkdir -p "$dir/fake" "$dir/x${sep}now[\$(touch $dir/pwned)]"
+  cp "${src:-$(command -v bash)}" "$dir/fake/claude"
+  "$tmux_bin" -S "$sock" new-window -d -t main -c "$dir/x${sep}now[\$(touch $dir/pwned)]" "'$dir/fake/claude' -c 'while :; do sleep 1; done'"
+  list '[]'
+  watch
+  sleep 4
+  [ ! -e "$dir/pwned" ]
+  kill -0 "$watcher"
+}

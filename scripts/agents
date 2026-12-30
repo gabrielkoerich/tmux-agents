@@ -164,7 +164,8 @@ read_claude() {
   else
     # The same fields scan reads, up to the window's activity
     while IFS=$sep read -r id _ cmd _ _ _ _ _ _ _ _ _ _ _ wact _; do
-      if [[ $cmd == claude || ${claude_map:-} == *$'\n'"$id$sep"* ]] && (( now - ${wact:-0} <= 5 )); then
+      # A separator in a path shifts the fields, and arithmetic on text would run what it holds
+      if [[ $cmd == claude || ${claude_map:-} == *$'\n'"$id$sep"* ]] && [[ $wact =~ ^[0-9]+$ ]] && (( now - wact <= 5 )); then
         due=1
         break
       fi
@@ -296,6 +297,11 @@ scan() {
 
   read_claude "$panes" "$now"
   while IFS=$sep read -r id win cmd prev cur visible place pss pid host rsess since subs path wact bg title; do
+    # A separator in the program status text shifts since, which goes into arithmetic below
+    if [[ ! $since =~ ^[0-9]*$ ]]; then
+      since=
+    fi
+
     if [[ -n $visible && $watched == *" $visible "* ]]; then
       visible=1
     else
